@@ -62,6 +62,9 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
         })
         .id();
 
+    //the body and head hitboxes shots can land on (see hitbox.rs)
+    crate::hitbox::spawn_player_hitbox(commands, logical_entity);
+
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
