@@ -1,6 +1,7 @@
 mod camera;
 mod debug_hud;
 mod health;
+mod hitbox;
 mod net;
 mod menu;
 mod player;
