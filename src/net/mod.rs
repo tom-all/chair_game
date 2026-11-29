@@ -165,6 +165,7 @@ mod integration_tests {
             .add_plugins(AssetPlugin::default())
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_asset::<WorldAsset>()
             .add_plugins(client::NetClientPlugin)
             .insert_resource(NetModeChoice::Client(addr))
             .insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
