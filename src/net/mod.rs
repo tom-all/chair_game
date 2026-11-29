@@ -44,8 +44,8 @@ pub const TICK_HZ: f64 = 60.0;
 impl NetMode {
     /// Parse the network mode from the command-line args.
     ///
-    /// Scans all args (not just positional ones), so it coexists with the betty script
-    /// path at arg 1: a scripted client run passes the flag *after* the script.
+    /// Scans all args (not just positional ones), so it coexists with other args at
+    /// arg 1, such as a file path: the flag may come after it.
     pub fn from_args<I>(args: I) -> Self
     where
         I: IntoIterator<Item = String>,
@@ -91,9 +91,9 @@ mod tests {
     #[test]
     fn no_flags_is_standalone() {
         assert_eq!(NetMode::from_args(args(&[])), NetMode::Standalone);
-        // A betty script path at arg 1 must not be mistaken for a flag.
+        // A file path at arg 1 must not be mistaken for a flag.
         assert_eq!(
-            NetMode::from_args(args(&["betty/walk.txt"])),
+            NetMode::from_args(args(&["some/file.txt"])),
             NetMode::Standalone
         );
     }
@@ -120,10 +120,10 @@ mod tests {
     }
 
     #[test]
-    fn client_flag_after_script_path() {
-        // Scripted client run: the script path is arg 1, the flag follows.
+    fn client_flag_after_file_path() {
+        // A file path is arg 1, the flag follows.
         assert_eq!(
-            NetMode::from_args(args(&["betty/net_client.txt", "--client"])),
+            NetMode::from_args(args(&["some/file.txt", "--client"])),
             NetMode::Client("127.0.0.1:5000".parse().unwrap())
         );
     }

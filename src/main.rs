@@ -22,9 +22,8 @@ fn main() {
         return;
     }
 
-    // The menu is shown only for a plain standalone launch: a CLI mode is already
-    // chosen, and the betty harness can't click buttons.
-    let show_menu = matches!(mode, net::NetMode::Standalone) && !cfg!(feature = "betty");
+    // The menu is shown only for a plain standalone launch: a CLI mode is already chosen.
+    let show_menu = matches!(mode, net::NetMode::Standalone);
     let initial_state = if show_menu {
         pausemenu::GameState::Menu
     } else {
