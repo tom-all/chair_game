@@ -4,9 +4,15 @@ use bevy::prelude::*;
 use bevy_fps_controller::controller::*;
 use bevy_rapier3d::prelude::*;
 
+use crate::health::Health;
+
 /// Moves the gun model from where it sits in its file into the camera's view.
 const GUN_VIEW_OFFSET: Vec3 = Vec3::new(-0.16, 0.09, 0.0);
+<<<<<<< HEAD
 const SPAWN_POINT: Vec3 = Vec3::new(10.0, 10.0, -30.0);   //x,y,z
+=======
+pub const SPAWN_POINT: Vec3 = Vec3::new(10.0, 1.625, 6.0);   //x,y,z
+>>>>>>> df4439e72c3d8450f157e918194a47fa15030184
 const VERTICAL_FOV_DEGREES: f32 = 59.0; // roughly 90° horizontal on 16:9
 
 //player: two entities.
@@ -43,21 +49,25 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
                 //radians per mouse count — lower = slower look
                 //NOTE: 100x reduction because testing over RDP inflates mouse counts
                 sensitivity: 0.001,
-                air_acceleration: 40.0,    //default 20
-                gravity: 26.0,      //default 23
-                walk_speed: 11.0,   //default 9
-                run_speed: 16.0,    //default 14
-                crouched_speed: 7.0,    //default 5
+                air_acceleration: 100.0,    //default 20
+                gravity: 23.0,      //default 23
+                walk_speed: 14.0,   //default 9
+                run_speed: 20.0,    //default 14
+                crouched_speed: 9.0,    //default 5
                 crouch_speed: 20.0,  //default 6
                 uncrouch_speed: 20.0,   //default 8
                 acceleration: 10.0,    //default 10
                 ..default()
             },
         ))
+        .insert(Health::full())
         .insert(CameraConfig {
             height_offset: -0.5,
         })
         .id();
+
+    //the body and head hitboxes shots can land on (see hitbox.rs)
+    crate::hitbox::spawn_player_hitbox(commands, logical_entity);
 
     commands.spawn((
         Camera3d::default(),

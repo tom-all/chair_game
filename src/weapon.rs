@@ -5,6 +5,9 @@ use bevy::{
 use bevy_fps_controller::controller::{LogicalPlayer, RenderPlayer};
 use bevy_rapier3d::prelude::*;
 
+use crate::health::Health;
+use crate::hitbox::{Headshot, Hitbox};
+
 /// How far a shot travels before giving up, in world units.
 const MAX_TOI: f32 = 100.0;
 /// How fast a bullet flies, in world units per second.
@@ -19,6 +22,9 @@ const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
 /// player::GUN_VIEW_OFFSET, so the bullet starts at the muzzle.
 const MUZZLE_OFFSET: Vec3 = Vec3::new(0.1133, -0.0266, -0.2039);
+///Damage per shot, in health points: the body, and the head (multiplied).
+const BODY_DAMAGE: f32 = 25.0;
+const HEADSHOT_MULTIPLIER: f32 = 2.0;
 
 /// A bullet in flight: where it is heading and how much of the shot is left.
 #[derive(Component)]
@@ -46,6 +52,8 @@ pub fn fire_bullet(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<RenderPlayer>>,
     player: Single<Entity, With<LogicalPlayer>>,
+    hitboxes: Query<(&Hitbox, Option<&Headshot>)>,
+    mut healths: Query<&mut Health>,
     rapier_context: ReadRapierContext,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -70,10 +78,21 @@ pub fn fire_bullet(
     };
     //cast along the aim ray so the bullet converges on the crosshair at the
     //target, not at a fixed distance in front of the camera
-    let toi = context
-        .cast_ray(aim.origin, *aim.direction, MAX_TOI, true, filter)   
-        .map(|(_, toi)| toi)
-        .unwrap_or(MAX_TOI);
+    let hit = context.cast_ray(aim.origin, *aim.direction, MAX_TOI, true, filter);
+    //hitscan: a shot that lands on a hitbox deals damage the frame it is
+    //fired; the bullet is only the visual
+    if let Some((hit_entity, _)) = hit
+        && let Ok((hitbox, head)) = hitboxes.get(hit_entity)
+    {
+        let amount = match head {
+            Some(_) => BODY_DAMAGE * HEADSHOT_MULTIPLIER,
+            None => BODY_DAMAGE,
+        };
+        if let Ok(mut health) = healths.get_mut(hitbox.0) {
+            health.damage(amount);
+        }
+    }
+    let toi = hit.map(|(_, toi)| toi).unwrap_or(MAX_TOI);
 
     let impact: Vec3 = (aim.origin + aim.direction * toi).into();
     let dir = (impact - origin).normalize();
@@ -177,12 +196,13 @@ mod tests {
     use bevy::camera::RenderTargetInfo;
 
     use super::*;
+    use crate::health::MAX_HEALTH;
 
     const SIZE: (u32, u32) = (1280, 720);
 
     //camera at the origin looking down -Z; the player's collider sits around the
     //camera, and a wall stands 5 m ahead.
-    fn test_app() -> (App, Entity, Entity) {
+    fn test_app() -> (App, Entity, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -217,8 +237,15 @@ mod tests {
             GravityScale(0.0),
             Collider::cuboid(1.0, 1.0, 1.0),
             Transform::from_xyz(0.0, 0.0, -0.5),
+            Health::full(),
         ))
         .id();
+        //the player carries a hitbox like the real one, so the damage tests
+        //exercise the same path
+        {
+            let mut commands = world.commands();
+            crate::hitbox::spawn_player_hitbox(&mut commands, player);
+        }
         let camera = world.spawn((
             Camera3d::default(),
             RenderPlayer { logical_entity: player },
@@ -244,7 +271,7 @@ mod tests {
         projection.update(SIZE.0 as f32, SIZE.1 as f32);
         camera_comp.computed.clip_from_view = projection.get_clip_from_view();
 
-        (app, window, camera)
+        (app, window, camera, player)
     }
 
     //two warm-up frames so physics builds the broadphase
@@ -287,7 +314,7 @@ mod tests {
 
     #[test]
     fn fires_at_the_wall_and_not_the_player() {
-        let (mut app, window, _camera) = test_app();
+        let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
         click(&mut app, window);
 
@@ -320,7 +347,7 @@ mod tests {
 
     #[test]
     fn does_not_fire_while_unlocked() {
-        let (mut app, window, _camera) = test_app();
+        let (mut app, window, _camera, _player) = test_app();
         let world = app.world_mut();
         let mut entity = world.entity_mut(window);
         let mut cursor = entity.get_mut::<CursorOptions>().unwrap();
@@ -333,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_miss_flies_to_max_toi() {
-        let (mut app, window, camera) = test_app();
+        let (mut app, window, camera, _player) = test_app();
         //look away from the wall, down +X
         app.world_mut()
             .entity_mut(camera)
@@ -369,7 +396,7 @@ mod tests {
 
     #[test]
     fn bullet_despawns_at_the_impact() {
-        let (mut app, window, _camera) = test_app();
+        let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
         click(&mut app, window);
         assert_eq!(bullets(&mut app.world_mut()).len(), 1);
@@ -385,7 +412,7 @@ mod tests {
 
     #[test]
     fn impact_marker_appears_when_the_bullet_arrives() {
-        let (mut app, window, _camera) = test_app();
+        let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
         click(&mut app, window);
         assert_eq!(bullets(&mut app.world_mut()).len(), 1);
@@ -404,5 +431,76 @@ mod tests {
         let spheres = impact_spheres(&mut app.world_mut());
         assert_eq!(spheres.len(), 1, "{spheres:?}");
         assert!(spheres[0].abs_diff_eq(impact, 1e-2), "{spheres:?}");
+    }
+
+    //a dummy target standing between the camera and the wall: health and a
+    //hitbox, no controller
+    fn spawn_target(world: &mut World, position: Vec3) -> Entity {
+        let target = world
+            .spawn((
+                RigidBody::Dynamic,
+                GravityScale(0.0),
+                Health::full(),
+                Transform::from_translation(position),
+            ))
+            .id();
+        let mut commands = world.commands();
+        crate::hitbox::spawn_player_hitbox(&mut commands, target);
+        target
+    }
+
+    fn health_of(world: &World, entity: Entity) -> f32 {
+        world.entity(entity).get::<Health>().unwrap().current
+    }
+
+    #[test]
+    fn a_shot_deals_body_damage_to_the_target() {
+        let (mut app, window, _camera, _player) = test_app();
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, 0.0, -2.5));
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        //the aim ray goes straight down -Z at y = 0, through the body
+        assert_eq!(
+            health_of(app.world(), target),
+            MAX_HEALTH - BODY_DAMAGE
+        );
+    }
+
+    #[test]
+    fn a_shot_at_the_head_deals_headshot_damage() {
+        let (mut app, window, _camera, _player) = test_app();
+        //sink the target so its head center (2.625 above its own center, see
+        //hitbox.rs) sits at the camera's height: the aim ray goes through the head
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -2.625, -2.5));
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        assert_eq!(
+            health_of(app.world(), target),
+            MAX_HEALTH - BODY_DAMAGE * HEADSHOT_MULTIPLIER
+        );
+    }
+
+    #[test]
+    fn a_wall_blocks_damage() {
+        let (mut app, window, _camera, _player) = test_app();
+        //behind the wall: the shot lands on the wall's face, not the target
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, 0.0, -6.0));
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        assert_eq!(health_of(app.world(), target), MAX_HEALTH);
+    }
+
+    #[test]
+    fn shooting_yourself_deals_no_damage() {
+        let (mut app, window, _camera, player) = test_app();
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        //the camera sits inside the player's own hitbox; the shot still lands
+        //on the wall, not the body
+        assert_eq!(health_of(app.world(), player), MAX_HEALTH);
     }
 }

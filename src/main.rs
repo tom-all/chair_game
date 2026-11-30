@@ -1,5 +1,7 @@
 mod camera;
 mod debug_hud;
+mod health;
+mod hitbox;
 mod net;
 mod menu;
 mod player;
@@ -21,9 +23,8 @@ fn main() {
         return;
     }
 
-    // The menu is shown only for a plain standalone launch: a CLI mode is already
-    // chosen, and the betty harness can't click buttons.
-    let show_menu = matches!(mode, net::NetMode::Standalone) && !cfg!(feature = "betty");
+    // The menu is shown only for a plain standalone launch: a CLI mode is already chosen.
+    let show_menu = matches!(mode, net::NetMode::Standalone);
     let initial_state = if show_menu {
         pausemenu::GameState::Menu
     } else {
@@ -53,6 +54,17 @@ fn main() {
             //that locks the cursor is consumed and only fires once already locked
             (weapon::fire_bullet, camera::manage_cursor, debug_hud::update_debug_hud),
         )
+        .add_systems(
+            Update,
+            //debug_damage first: a damage that kills in this frame is respawned
+            //in the same frame, and the HUD shows the restored value
+            (
+                health::debug_damage,
+                health::respawn_dead_players,
+                health::update_health_hud,
+            )
+                .chain(),
+        )
         .add_systems(Update, (weapon::move_bullets, weapon::spawn_impact_markers))
         .add_plugins(crosshair::CrosshairPlugin)
         //character still moves and can shoot while paused, not a big deal rn but the whole click to lock cursor thing will have to go when we want to fix it
@@ -71,4 +83,5 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     player::spawn_player(&mut commands, &asset_server);
     world::spawn_world(&mut commands, asset_server);
     debug_hud::spawn_debug_hud(&mut commands);
+    health::spawn_health_hud(&mut commands);
 }
