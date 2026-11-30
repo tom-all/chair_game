@@ -49,11 +49,11 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
                 //radians per mouse count — lower = slower look
                 //NOTE: 100x reduction because testing over RDP inflates mouse counts
                 sensitivity: 0.001,
-                air_acceleration: 100.0,    //default 20
-                gravity: 23.0,      //default 23
-                walk_speed: 14.0,   //default 9
-                run_speed: 20.0,    //default 14
-                crouched_speed: 9.0,    //default 5
+                air_acceleration: 40.0,    //default 20
+                gravity: 26.0,      //default 23
+                walk_speed: 11.0,   //default 9
+                run_speed: 16.0,    //default 14
+                crouched_speed: 7.0,    //default 5
                 crouch_speed: 20.0,  //default 6
                 uncrouch_speed: 20.0,   //default 8
                 acceleration: 10.0,    //default 10
