@@ -51,10 +51,10 @@ fn main() {
         )
         .add_systems(
             Update,
-            //fire_bullet first: it reads the lock state of this frame, so the click
+            //fire_tracer first: it reads the lock state of this frame, so the click
             //that locks the cursor is consumed and only fires once already locked
             (
-                weapon::fire_bullet,
+                weapon::fire_tracer,
                 weapon::reload,
                 camera::manage_cursor,
                 debug_hud::update_debug_hud,
@@ -71,13 +71,13 @@ fn main() {
             )
                 .chain(),
         )
-        .add_systems(Update, (weapon::move_bullets, weapon::spawn_impact_markers))
+        .add_systems(Update, (weapon::expire_tracers, weapon::spawn_impact_markers))
         .init_resource::<dummy::DummySpawner>()
         .add_systems(
             Update,
-            //after fire_bullet: a shot that kills the dummy makes it vanish on
+            //after fire_tracer: a shot that kills the dummy makes it vanish on
             //the same frame the damage lands
-            dummy::update_test_dummy.after(weapon::fire_bullet),
+            dummy::update_test_dummy.after(weapon::fire_tracer),
         )
         .add_plugins(crosshair::CrosshairPlugin)
         //character still moves and can shoot while paused, not a big deal rn but the whole click to lock cursor thing will have to go when we want to fix it

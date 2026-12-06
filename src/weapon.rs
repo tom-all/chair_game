@@ -11,17 +11,15 @@ use crate::hitbox::{Headshot, Hitbox};
 
 /// How far a shot travels before giving up, in world units.
 const MAX_TOI: f32 = 100.0;
-/// How fast a bullet flies, in world units per second.
-const BULLET_SPEED: f32 = 100.0;
-/// The bullet's radius, in world units.
-const BULLET_RADIUS: f32 = 0.005;
-/// The bullet's length, in world units.
-const BULLET_LENGTH: f32 = 0.04;
-/// The radius of the yellow sphere that marks where a bullet lands, in world units.
+/// How long a tracer stays visible, in seconds.
+const TRACER_LIFETIME: f32 = 0.08;
+/// The tracer's radius, in world units.
+const TRACER_RADIUS: f32 = 0.0125;
+/// The radius of the yellow sphere that marks where a shot lands, in world units.
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// The tip of the gun model in camera space: the front of the cone in
 /// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
-/// player::GUN_VIEW_OFFSET, so the bullet starts at the muzzle.
+/// player::GUN_VIEW_OFFSET, so the tracer starts at the muzzle.
 const MUZZLE_OFFSET: Vec3 = Vec3::new(0.1133, -0.0266, -0.2039);
 ///Damage per shot, in health points: the body, and the head (multiplied).
 const BODY_DAMAGE: f32 = 25.0;
@@ -79,16 +77,15 @@ impl Weapon {
     }
 }
 
-/// A bullet in flight: where it is heading and how much of the shot is left.
+/// A tracer line from muzzle to impact: the seconds it has left to show.
 #[derive(Component)]
-pub struct Bullet {
-    direction: Vec3,
-    remaining: f32,
+pub struct Tracer {
+    time_left: f32,
 }
 
 /// A pending impact marker: a yellow sphere that appears at the shot's impact
-/// point the frame the bullet gets there. `time_left` is the flight time
-/// (impact distance / BULLET_SPEED), counting down each frame.
+/// point as the tracer fades. `time_left` is TRACER_LIFETIME, counting down
+/// each frame.
 #[derive(Component)]
 pub struct ImpactMarker {
     position: Vec3,
@@ -100,7 +97,9 @@ pub struct ImpactMarker {
 //manage_cursor (see main.rs), so the click that locks the cursor still sees the
 //old state and is consumed: the first shot only goes off once the cursor is
 //already locked.
-pub fn fire_bullet(
+//a Bevy system takes one parameter per resource and query it reads
+#[allow(clippy::too_many_arguments)]
+pub fn fire_tracer(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions>,
@@ -152,11 +151,11 @@ pub fn fire_bullet(
     let Ok(context) = rapier_context.single() else {
         return;
     };
-    //cast along the aim ray so the bullet converges on the crosshair at the
+    //cast along the aim ray so the tracer converges on the crosshair at the
     //target, not at a fixed distance in front of the camera
     let hit = context.cast_ray(aim.origin, direction, MAX_TOI, true, filter);
     //hitscan: a shot that lands on a hitbox deals damage the frame it is
-    //fired; the bullet is only the visual
+    //fired; the tracer is only the visual
     if let Some((hit_entity, _)) = hit
         && let Ok((hitbox, head)) = hitboxes.get(hit_entity)
     {
@@ -178,8 +177,8 @@ pub fn fire_bullet(
     }
 
     let mesh = meshes.add(Cylinder {
-        radius: BULLET_RADIUS,
-        half_height: BULLET_LENGTH / 2.0,
+        radius: TRACER_RADIUS,
+        half_height: length / 2.0,
     });
     let material = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.85, 0.0),
@@ -190,21 +189,17 @@ pub fn fire_bullet(
         Mesh3d(mesh),
         MeshMaterial3d(material),
         Transform {
-            translation: origin,
+            translation: (origin + impact) / 2.0,
             //the cylinder's axis is Y; point it along the shot
             rotation: Quat::from_rotation_arc(Vec3::Y, dir),
             ..default()
         },
-        Bullet {
-            direction: dir,
-            remaining: length,
-        },
+        Tracer { time_left: TRACER_LIFETIME },
     ));
-    //the bullet takes length / BULLET_SPEED to reach the impact; schedule a
-    //yellow sphere to appear there the frame it gets there
+    //the sphere drops where the shot landed, the same moment the tracer fades
     commands.spawn(ImpactMarker {
         position: impact,
-        time_left: length / BULLET_SPEED,
+        time_left: TRACER_LIFETIME,
     });
 }
 
@@ -263,24 +258,22 @@ pub fn reload(
     }
 }
 
-//fly the bullets along the shot and despawn them at the impact
-pub fn move_bullets(
+//despawn tracers once their lifetime runs out
+pub fn expire_tracers(
     time: Res<Time>,
-    mut bullets: Query<(Entity, &mut Transform, &mut Bullet)>,
+    mut tracers: Query<(Entity, &mut Tracer)>,
     mut commands: Commands,
 ) {
-    let step = BULLET_SPEED * time.delta_secs();
-    for (entity, mut transform, mut bullet) in &mut bullets {
-        let travel = step.min(bullet.remaining);
-        transform.translation += bullet.direction * travel;
-        bullet.remaining -= travel;
-        if bullet.remaining <= 0.0 {
+    let dt = time.delta_secs();
+    for (entity, mut tracer) in &mut tracers {
+        tracer.time_left -= dt;
+        if tracer.time_left <= 0.0 {
             commands.entity(entity).despawn();
         }
     }
 }
 
-//count down the pending impacts and, the frame the bullet arrives, drop a
+//count down the pending impacts and, as the tracer fades, drop a
 //yellow sphere at the impact point
 pub fn spawn_impact_markers(
     time: Res<Time>,
@@ -365,7 +358,7 @@ mod tests {
         //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
         .init_asset::<AudioSource>()
         .init_asset_loader::<AudioLoader>()
-        .add_systems(Update, (fire_bullet, reload, move_bullets, spawn_impact_markers));
+        .add_systems(Update, (fire_tracer, reload, expire_tracers, spawn_impact_markers));
 
         let world = app.world_mut();
         let window = world.spawn((
@@ -482,17 +475,17 @@ mod tests {
         world.entity(entity).get::<Weapon>().unwrap().ammo
     }
 
-    fn bullets(world: &mut World) -> Vec<Entity> {
+    fn tracers(world: &mut World) -> Vec<Entity> {
         world
-            .query_filtered::<Entity, With<Bullet>>()
+            .query_filtered::<Entity, With<Tracer>>()
             .iter(world)
             .collect()
     }
 
-    //the impact spheres: mesh entities that are not bullets
+    //the impact spheres: mesh entities that are not tracers
     fn impact_spheres(world: &mut World) -> Vec<Vec3> {
         world
-            .query_filtered::<&Transform, (With<Mesh3d>, Without<Bullet>)>()
+            .query_filtered::<&Transform, (With<Mesh3d>, Without<Tracer>)>()
             .iter(world)
             .map(|t| t.translation)
             .collect()
@@ -505,25 +498,21 @@ mod tests {
         click(&mut app, window);
 
         let mut world = app.world_mut();
-        let spawned = bullets(&mut world);
+        let spawned = tracers(world);
         assert_eq!(spawned.len(), 1);
         let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
         //the ray is cast along the aim ray (down -Z) from the camera, so it lands on
-        //the wall's front face at -4.5 m, on the crosshair line (x = 0). The bullet
-        //spawns at the gun's muzzle and flies along the muzzle-to-impact line, so it
-        //converges on the crosshair at the target. If the player weren't excluded,
-        //the ray would start inside the player's collider and the shot would collapse
-        //to zero length.
+        //the wall's front face at -4.5 m, on the crosshair line (x = 0). The tracer
+        //runs from the gun's muzzle to that impact, so it converges on the
+        //crosshair at the target. If the player weren't excluded, the ray would start
+        //inside the player's collider and the tracer would collapse to zero length.
         let impact = Vec3::new(0.0, 0.0, -4.5);
         //the camera sits at the origin, so the muzzle is MUZZLE_OFFSET in world space
         let muzzle = MUZZLE_OFFSET;
         let dir = (impact - muzzle).normalize();
-        //the click helper runs two frames (press, release). fire_bullet's spawn
-        //is applied after the firing frame's systems, so by the end of the click
-        //the bullet has flown one frame's worth of the shot
-        let flown = BULLET_SPEED / 60.0;
+        //the cylinder spans muzzle to impact, so it sits at their midpoint
         assert!(
-            transform.translation.abs_diff_eq(muzzle + dir * flown, 1e-2),
+            transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
             "{transform:?}"
         );
         //the cylinder points from the muzzle toward the crosshair target
@@ -541,11 +530,11 @@ mod tests {
         warm_up(&mut app);
         click(&mut app, window);
 
-        assert!(bullets(&mut app.world_mut()).is_empty());
+        assert!(tracers(app.world_mut()).is_empty());
     }
 
     #[test]
-    fn a_miss_flies_to_max_toi() {
+    fn a_miss_spans_to_max_toi() {
         let (mut app, window, camera, _player) = test_app();
         //look away from the wall, down +X
         app.world_mut()
@@ -555,66 +544,63 @@ mod tests {
         click(&mut app, window);
 
         let mut world = app.world_mut();
-        let spawned = bullets(&mut world);
+        let spawned = tracers(world);
         assert_eq!(spawned.len(), 1);
         let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
         //the ray is cast along the aim ray (down +X) and misses the wall, so the
-        //bullet flies to MAX_TOI. It spawns at the muzzle (rotated with the camera)
-        //and is one frame into the shot after the click.
+        //tracer runs all the way to MAX_TOI. It spans from the muzzle (rotated
+        //with the camera) to the impact 100 m out, so its midpoint sits about
+        //half that way along +X.
         const NEAR: f32 = 0.1; //viewport_to_world returns the ray from the near plane
         let rot = Quat::from_rotation_y(-std::f32::consts::PI / 2.0);
         let muzzle = rot * MUZZLE_OFFSET;
         let impact = Vec3::new(NEAR + MAX_TOI, 0.0, 0.0);
-        let dir = (impact - muzzle).normalize();
-        let flown = BULLET_SPEED / 60.0;
         assert!(
-            transform.translation.abs_diff_eq(muzzle + dir * flown, 1e-2),
+            transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
             "{transform:?}"
         );
 
-        //the miss covers the full MAX_TOI at BULLET_SPEED: 60 frames, one of
-        //which the click already flew
-        for _ in 0..60 {
+        //the tracer is gone once its lifetime runs out: 80 ms is 4.8 frames
+        for _ in 0..6 {
             app.update();
         }
-        assert!(bullets(&mut app.world_mut()).is_empty());
+        assert!(tracers(app.world_mut()).is_empty());
     }
 
     #[test]
-    fn bullet_despawns_at_the_impact() {
+    fn tracer_despawns_after_its_lifetime() {
         let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
         click(&mut app, window);
-        assert_eq!(bullets(&mut app.world_mut()).len(), 1);
+        assert_eq!(tracers(app.world_mut()).len(), 1);
 
-        //the shot runs about 4.3 m from the muzzle to the wall at 100 m/s: 2.6
-        //frames, and the click has already flown one of them, so two more frames
-        //put the bullet past the impact
-        for _ in 0..2 {
+        //80 ms is 4.8 frames at 60 fps
+        for _ in 0..6 {
             app.update();
         }
-        assert!(bullets(&mut app.world_mut()).is_empty());
+        assert!(tracers(app.world_mut()).is_empty());
     }
 
     #[test]
-    fn impact_marker_appears_when_the_bullet_arrives() {
+    fn impact_marker_appears_as_the_tracer_fades() {
         let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
         click(&mut app, window);
-        assert_eq!(bullets(&mut app.world_mut()).len(), 1);
+        assert_eq!(tracers(app.world_mut()).len(), 1);
 
-        //the click has flown the bullet one frame; one more frame keeps it in
-        //flight, so no marker yet
+        //the first frames of the tracer's life show the line and no marker yet
         app.update();
-        assert_eq!(bullets(&mut app.world_mut()).len(), 1);
-        assert!(impact_spheres(&mut app.world_mut()).is_empty());
+        assert_eq!(tracers(app.world_mut()).len(), 1);
+        assert!(impact_spheres(app.world_mut()).is_empty());
 
-        //the next frame puts the bullet past the impact: it despawns and the
-        //marker drops its sphere at the impact point the same frame
-        app.update();
-        assert!(bullets(&mut app.world_mut()).is_empty());
+        //80 ms is 4.8 frames at 60 fps: a few more frames and the tracer fades,
+        //dropping the sphere at the impact point the same frame
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(tracers(app.world_mut()).is_empty());
         let impact = Vec3::new(0.0, 0.0, -4.5);
-        let spheres = impact_spheres(&mut app.world_mut());
+        let spheres = impact_spheres(app.world_mut());
         assert_eq!(spheres.len(), 1, "{spheres:?}");
         assert!(spheres[0].abs_diff_eq(impact, 1e-2), "{spheres:?}");
     }
@@ -723,7 +709,7 @@ mod tests {
         //dry: the click spends nothing and spawns nothing
         click(&mut app, window);
         assert_eq!(ammo_of(app.world(), player), 0);
-        assert!(bullets(app.world_mut()).is_empty());
+        assert!(tracers(app.world_mut()).is_empty());
 
         //R refills the magazine...
         press_key(&mut app, window, KeyCode::KeyR);
@@ -732,7 +718,7 @@ mod tests {
         //...and the gun fires again
         click(&mut app, window);
         assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
-        assert_eq!(bullets(app.world_mut()).len(), 1);
+        assert_eq!(tracers(app.world_mut()).len(), 1);
     }
 
     #[test]
