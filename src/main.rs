@@ -1,5 +1,6 @@
 mod camera;
 mod debug_hud;
+mod dummy;
 mod health;
 mod hitbox;
 mod net;
@@ -66,6 +67,13 @@ fn main() {
                 .chain(),
         )
         .add_systems(Update, (weapon::move_bullets, weapon::spawn_impact_markers))
+        .init_resource::<dummy::DummySpawner>()
+        .add_systems(
+            Update,
+            //after fire_bullet: a shot that kills the dummy makes it vanish on
+            //the same frame the damage lands
+            dummy::update_test_dummy.after(weapon::fire_bullet),
+        )
         .add_plugins(crosshair::CrosshairPlugin)
         //character still moves and can shoot while paused, not a big deal rn but the whole click to lock cursor thing will have to go when we want to fix it
         .add_plugins(pausemenu::PauseMenuPlugin);
@@ -81,6 +89,8 @@ fn main() {
 
 fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     player::spawn_player(&mut commands, &asset_server);
+    //the test dummy stands a metre from the player's spawn (see dummy.rs)
+    dummy::spawn_test_dummy(&mut commands, &asset_server);
     world::spawn_world(&mut commands, asset_server);
     debug_hud::spawn_debug_hud(&mut commands);
     health::spawn_health_hud(&mut commands);
