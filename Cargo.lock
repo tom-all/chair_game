@@ -2617,6 +2617,7 @@ dependencies = [
  "bevy_fps_controller",
  "bevy_rapier3d",
  "lightyear",
+ "rand 0.9.5",
  "serde",
  "serde_json",
 ]

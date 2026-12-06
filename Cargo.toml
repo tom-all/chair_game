@@ -8,6 +8,7 @@ bevy = { version = "0.20.1", features = ["serialize"] }
 bevy_fps_controller = { version = "20", features = ["rapier"] }
 bevy_rapier3d = "0.37"
 lightyear = { version = "0.31", features = ["udp", "raw_connection", "input_native"] }
+rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
