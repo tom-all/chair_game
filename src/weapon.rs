@@ -12,9 +12,9 @@ use crate::hitbox::{Headshot, Hitbox};
 /// How far a shot travels before giving up, in world units.
 const MAX_TOI: f32 = 100.0;
 /// How long a tracer stays visible, in seconds.
-const TRACER_LIFETIME: f32 = 0.08;
+const TRACER_LIFETIME: f32 = 0.04;
 /// The tracer's radius, in world units.
-const TRACER_RADIUS: f32 = 0.0125;
+const TRACER_RADIUS: f32 = 0.0125 / 3.0;
 /// The radius of the yellow sphere that marks where a shot lands, in world units.
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// The tip of the gun model in camera space: the front of the cone in
@@ -604,7 +604,7 @@ mod tests {
             "{transform:?}"
         );
 
-        //the tracer is gone once its lifetime runs out: 80 ms is 4.8 frames
+        //the tracer is gone once its lifetime runs out: 40 ms is 2.4 frames
         for _ in 0..6 {
             app.update();
         }
@@ -618,7 +618,7 @@ mod tests {
         click(&mut app, window);
         assert_eq!(tracers(app.world_mut()).len(), 1);
 
-        //80 ms is 4.8 frames at 60 fps
+        //40 ms is 2.4 frames at 60 fps
         for _ in 0..6 {
             app.update();
         }
@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(tracers(app.world_mut()).len(), 1);
         assert!(impact_spheres(app.world_mut()).is_empty());
 
-        //80 ms is 4.8 frames at 60 fps: a few more frames and the tracer fades,
+        //40 ms is 2.4 frames at 60 fps: a few more frames and the tracer fades,
         //dropping the sphere at the impact point the same frame
         for _ in 0..5 {
             app.update();
