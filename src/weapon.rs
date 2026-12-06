@@ -104,7 +104,7 @@ pub fn fire_tracer(
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&Camera, &GlobalTransform), With<RenderPlayer>>,
+    camera: Single<(&Camera, &Transform), With<RenderPlayer>>,
     player: Single<(Entity, &mut Weapon), With<LogicalPlayer>>,
     hitboxes: Query<(&Hitbox, Option<&Headshot>)>,
     mut healths: Query<&mut Health>,
@@ -131,8 +131,14 @@ pub fn fire_tracer(
         return;
     }
 
+    //the camera has no parent, so its local transform is its world transform —
+    //and unlike the GlobalTransform it is already current here: the controller
+    //writes it in RunFixedMainLoop, while the GlobalTransform only syncs in
+    //PostUpdate, a frame behind. Reading the stale one started the tracer a
+    //frame's worth of movement beside the gun's tip while strafing.
+    let camera_transform = GlobalTransform::from(*camera.1);
     //the cursor is locked, so the aim is the middle of the screen
-    let Ok(aim) = camera.0.viewport_to_world(camera.1, window.size() / 2.0) else {
+    let Ok(aim) = camera.0.viewport_to_world(&camera_transform, window.size() / 2.0) else {
         return;
     };
 
@@ -144,7 +150,7 @@ pub fn fire_tracer(
     //the shot comes out of the gun model's muzzle, scattered by the weapon's
     //spread, and converges on whatever the aim ray lands on
     let direction = apply_spread(*aim.direction, weapon.def.spread);
-    let origin = camera.1.translation() + camera.1.rotation() * MUZZLE_OFFSET;
+    let origin = camera_transform.translation() + camera_transform.rotation() * MUZZLE_OFFSET;
 
     //exclude the player's own collider, or every shot hits the body at range zero
     let filter = QueryFilter::new().exclude_rigid_body(player_entity);
@@ -516,6 +522,44 @@ mod tests {
             "{transform:?}"
         );
         //the cylinder points from the muzzle toward the crosshair target
+        let axis = transform.rotation * Vec3::Y;
+        assert!(axis.abs_diff_eq(dir, 1e-2), "{axis:?}");
+    }
+
+    //the camera's GlobalTransform lags its Transform by a frame: propagation runs
+    //in PostUpdate, but fire_tracer reads the camera in Update. While the player
+    //moves, the stale GlobalTransform sits a frame behind the gun the renderer
+    //draws, so a tracer started from it begins beside the muzzle instead of at
+    //it. The tracer must start at the Transform's muzzle — where the gun is drawn
+    //— not at the stale GlobalTransform's.
+    #[test]
+    fn tracer_starts_at_the_transform_not_the_stale_global_transform() {
+        let (mut app, window, camera, _player) = test_app();
+        warm_up(&mut app);
+        //the camera sits at the origin (its Transform), but its GlobalTransform is
+        //a metre to the right, as if the camera had moved since last frame's
+        //propagation: exactly the one-frame lag fire_tracer hits while strafing
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_translation(Vec3::X));
+        //fire without another propagation pass resyncing the GlobalTransform: the
+        //shot goes off in this frame's Update, before PostUpdate syncs it away
+        hold(&mut app, window);
+        app.update();
+
+        let world = app.world_mut();
+        let spawned = tracers(world);
+        assert_eq!(spawned.len(), 1);
+        let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
+        //the aim ray comes from the Transform at the origin, so the impact is on
+        //the crosshair line at the wall and the muzzle is MUZZLE_OFFSET from it
+        let impact = Vec3::new(0.0, 0.0, -4.5);
+        let muzzle = MUZZLE_OFFSET;
+        let dir = (impact - muzzle).normalize();
+        assert!(
+            transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
+            "{transform:?}"
+        );
         let axis = transform.rotation * Vec3::Y;
         assert!(axis.abs_diff_eq(dir, 1e-2), "{axis:?}");
     }
