@@ -4,6 +4,7 @@ use bevy::{
 };
 use bevy_fps_controller::controller::{LogicalPlayer, RenderPlayer};
 use bevy_rapier3d::prelude::*;
+use rand::random;
 
 use crate::health::Health;
 use crate::hitbox::{Headshot, Hitbox};
@@ -26,6 +27,58 @@ const MUZZLE_OFFSET: Vec3 = Vec3::new(0.1133, -0.0266, -0.2039);
 const BODY_DAMAGE: f32 = 25.0;
 const HEADSHOT_MULTIPLIER: f32 = 2.0;
 
+/// One weapon's stats. A new weapon is a new entry in [`WEAPONS`].
+#[derive(Clone, Copy)]
+pub struct WeaponDef {
+    /// Display name, shown by the debug HUD.
+    pub name: &'static str,
+    /// Shots per second while the trigger is held.
+    pub fire_rate: f32,
+    /// Half-angle of the cone shots scatter inside, in radians.
+    pub spread: f32,
+    /// Shots the magazine holds. The reserve is infinite: R refills it.
+    pub magazine_size: u32,
+    /// The viewmodel glb carried while this weapon is equipped.
+    pub model: &'static str,
+    /// Sound played when firing; None while the weapon has no sound file.
+    pub fire_sound: Option<&'static str>,
+}
+
+/// The SMG: the gun that has always been in the game.
+pub const SMG: WeaponDef = WeaponDef {
+    name: "SMG",
+    fire_rate: 10.0,  // 600 rounds per minute
+    spread: 0.02,     // about 1.1 degrees of half-angle
+    magazine_size: 30,
+    model: "models/weapon1.glb",
+    fire_sound: None, // no sound files yet
+};
+
+/// Every weapon in the game. Number-key switching arrives with the second one.
+#[allow(dead_code)] // the registry a new weapon joins; switching is what reads it
+pub const WEAPONS: [WeaponDef; 1] = [SMG];
+
+/// The weapon a player carries: its stats, the rounds left in the magazine and
+/// the seconds until another shot. Sits on the logical player.
+#[derive(Component)]
+pub struct Weapon {
+    pub def: WeaponDef,
+    pub ammo: u32,
+    /// Seconds until the next shot; counts down every frame, trigger held or not.
+    pub cooldown: f32,
+}
+
+impl Weapon {
+    /// Fresh from the rack: full magazine, ready to fire.
+    pub fn new(def: WeaponDef) -> Self {
+        Self {
+            def,
+            ammo: def.magazine_size,
+            cooldown: 0.0,
+        }
+    }
+}
+
 /// A bullet in flight: where it is heading and how much of the shot is left.
 #[derive(Component)]
 pub struct Bullet {
@@ -42,24 +95,40 @@ pub struct ImpactMarker {
     time_left: f32,
 }
 
-//left-click fires a bullet while the cursor is locked. This must run before
+//left mouse fires while the cursor is locked: a held trigger keeps firing at
+//the weapon's rate until the magazine runs dry. This must run before
 //manage_cursor (see main.rs), so the click that locks the cursor still sees the
 //old state and is consumed: the first shot only goes off once the cursor is
 //already locked.
 pub fn fire_bullet(
+    time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Single<&CursorOptions>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<RenderPlayer>>,
-    player: Single<Entity, With<LogicalPlayer>>,
+    player: Single<(Entity, &mut Weapon), With<LogicalPlayer>>,
     hitboxes: Query<(&Hitbox, Option<&Headshot>)>,
     mut healths: Query<&mut Health>,
     rapier_context: ReadRapierContext,
+    asset_server: Res<AssetServer>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if cursor.grab_mode != CursorGrabMode::Locked || !mouse.just_pressed(MouseButton::Left) {
+    let (player_entity, mut weapon) = player.into_inner();
+    //the cooldown ticks whether or not the trigger is held, so bursts spaced
+    //apart still respect the rate
+    weapon.cooldown = (weapon.cooldown - time.delta_secs()).max(0.0);
+
+    if cursor.grab_mode != CursorGrabMode::Locked || !mouse.pressed(MouseButton::Left) {
+        return;
+    }
+    //a dry magazine holds fire: no shot, no sound
+    if weapon.ammo == 0 {
+        return;
+    }
+    //the rate: a held trigger fires again only once the cooldown counts down
+    if weapon.cooldown > 0.0 {
         return;
     }
 
@@ -67,18 +136,25 @@ pub fn fire_bullet(
     let Ok(aim) = camera.0.viewport_to_world(camera.1, window.size() / 2.0) else {
         return;
     };
-    //the shot comes out of the gun model's muzzle and converges on
-    //whatever the cursor points at
+
+    //the shot is committed: spend a round, start the cooldown, play the sound
+    weapon.ammo -= 1;
+    weapon.cooldown = 1.0 / weapon.def.fire_rate;
+    play_fire_sound(&mut commands, &asset_server, &weapon.def);
+
+    //the shot comes out of the gun model's muzzle, scattered by the weapon's
+    //spread, and converges on whatever the aim ray lands on
+    let direction = apply_spread(*aim.direction, weapon.def.spread);
     let origin = camera.1.translation() + camera.1.rotation() * MUZZLE_OFFSET;
 
     //exclude the player's own collider, or every shot hits the body at range zero
-    let filter = QueryFilter::new().exclude_rigid_body(*player);
+    let filter = QueryFilter::new().exclude_rigid_body(player_entity);
     let Ok(context) = rapier_context.single() else {
         return;
     };
     //cast along the aim ray so the bullet converges on the crosshair at the
     //target, not at a fixed distance in front of the camera
-    let hit = context.cast_ray(aim.origin, *aim.direction, MAX_TOI, true, filter);
+    let hit = context.cast_ray(aim.origin, direction, MAX_TOI, true, filter);
     //hitscan: a shot that lands on a hitbox deals damage the frame it is
     //fired; the bullet is only the visual
     if let Some((hit_entity, _)) = hit
@@ -94,7 +170,7 @@ pub fn fire_bullet(
     }
     let toi = hit.map(|(_, toi)| toi).unwrap_or(MAX_TOI);
 
-    let impact: Vec3 = (aim.origin + aim.direction * toi).into();
+    let impact: Vec3 = aim.origin + direction * toi;
     let dir = (impact - origin).normalize();
     let length = (impact - origin).length();
     if length < f32::EPSILON {
@@ -130,6 +206,61 @@ pub fn fire_bullet(
         position: impact,
         time_left: length / BULLET_SPEED,
     });
+}
+
+/// Nudge a direction by a random offset inside a cone of `spread` radians
+/// half-angle — the weapon's spread. The offset is uniform over the disk, so
+/// shots cluster near the crosshair but can land anywhere in the cone.
+fn apply_spread(direction: Vec3, spread: f32) -> Vec3 {
+    if spread <= 0.0 {
+        return direction;
+    }
+    //a point in the unit disk; the sqrt keeps the sampling even across it
+    let radius = random::<f32>().sqrt();
+    let angle = random::<f32>() * std::f32::consts::TAU;
+    let (right, up) = perpendicular_to(direction);
+    //the tangent of the half-angle lifts the disk offset onto the cone's surface
+    (direction + (right * angle.cos() + up * angle.sin()) * radius * spread.tan()).normalize()
+}
+
+/// Two unit vectors perpendicular to `direction`, for building the spread cone.
+fn perpendicular_to(direction: Vec3) -> (Vec3, Vec3) {
+    //cross with whichever axis the aim is least aligned with, so it never degenerates
+    let axis = if direction.x.abs() < direction.y.abs() && direction.x.abs() < direction.z.abs() {
+        Vec3::X
+    } else if direction.y.abs() < direction.z.abs() {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    let right = direction.cross(axis).normalize();
+    let up = direction.cross(right);
+    (right, up)
+}
+
+/// Play the weapon's fire sound; a weapon with no sound file is silent. The
+/// entity despawns itself once the clip ends.
+fn play_fire_sound(commands: &mut Commands, asset_server: &AssetServer, def: &WeaponDef) {
+    let Some(path) = def.fire_sound else {
+        return;
+    };
+    commands.spawn((
+        AudioPlayer::<AudioSource>(asset_server.load(path)),
+        PlaybackSettings::DESPAWN,
+    ));
+}
+
+//R refills the magazine; the reserve is infinite
+pub fn reload(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut weapons: Query<&mut Weapon, With<LogicalPlayer>>,
+) {
+    if !keys.just_pressed(KeyCode::KeyR) {
+        return;
+    }
+    for mut weapon in &mut weapons {
+        weapon.ammo = weapon.def.magazine_size;
+    }
 }
 
 //fly the bullets along the shot and despawn them at the impact
@@ -186,6 +317,7 @@ mod tests {
 
     use bevy::{
         input::{
+            keyboard::{Key, KeyboardInput, NativeKey},
             mouse::MouseButtonInput,
             ButtonState, InputPlugin,
         },
@@ -193,6 +325,7 @@ mod tests {
         transform::TransformPlugin,
         window::{PrimaryWindow, WindowResolution},
     };
+    use bevy::audio::AudioLoader;
     use bevy::camera::RenderTargetInfo;
 
     use super::*;
@@ -200,9 +333,22 @@ mod tests {
 
     const SIZE: (u32, u32) = (1280, 720);
 
+    //the tests aim precisely: the real SMG scatters, which the spread test
+    //checks on its own
+    fn precise_def() -> WeaponDef {
+        WeaponDef {
+            spread: 0.0,
+            ..SMG
+        }
+    }
+
     //camera at the origin looking down -Z; the player's collider sits around the
     //camera, and a wall stands 5 m ahead.
     fn test_app() -> (App, Entity, Entity, Entity) {
+        test_app_with(precise_def())
+    }
+
+    fn test_app_with(def: WeaponDef) -> (App, Entity, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -216,7 +362,10 @@ mod tests {
         )))
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
-        .add_systems(Update, (fire_bullet, move_bullets, spawn_impact_markers));
+        //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
+        .init_asset::<AudioSource>()
+        .init_asset_loader::<AudioLoader>()
+        .add_systems(Update, (fire_bullet, reload, move_bullets, spawn_impact_markers));
 
         let world = app.world_mut();
         let window = world.spawn((
@@ -238,6 +387,7 @@ mod tests {
             Collider::cuboid(1.0, 1.0, 1.0),
             Transform::from_xyz(0.0, 0.0, -0.5),
             Health::full(),
+            Weapon::new(def),
         ))
         .id();
         //the player carries a hitbox like the real one, so the damage tests
@@ -294,6 +444,42 @@ mod tests {
             .resource_mut::<Messages<MouseButtonInput>>()
             .write(button(ButtonState::Released));
         app.update();
+    }
+
+    //hold the trigger down: one Pressed message and no release, so `pressed`
+    //stays true across frames
+    fn hold(app: &mut App, window: Entity) {
+        app.world_mut()
+            .resource_mut::<Messages<MouseButtonInput>>()
+            .write(MouseButtonInput {
+                button: MouseButton::Left,
+                state: ButtonState::Pressed,
+                window,
+            });
+    }
+
+    //press and release a key in separate frames, like the click helper
+    fn press_key(app: &mut App, window: Entity, key: KeyCode) {
+        let message = |state| KeyboardInput {
+            key_code: key,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window,
+        };
+        app.world_mut()
+            .resource_mut::<Messages<KeyboardInput>>()
+            .write(message(ButtonState::Pressed));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<KeyboardInput>>()
+            .write(message(ButtonState::Released));
+        app.update();
+    }
+
+    fn ammo_of(world: &World, entity: Entity) -> u32 {
+        world.entity(entity).get::<Weapon>().unwrap().ammo
     }
 
     fn bullets(world: &mut World) -> Vec<Entity> {
@@ -502,5 +688,103 @@ mod tests {
         //the camera sits inside the player's own hitbox; the shot still lands
         //on the wall, not the body
         assert_eq!(health_of(app.world(), player), MAX_HEALTH);
+    }
+
+    #[test]
+    fn the_first_shot_is_immediate_and_holding_fires_at_the_rate() {
+        let (mut app, window, _camera, player) = test_app();
+        warm_up(&mut app);
+        hold(&mut app, window);
+
+        //the first frame fires at once: the cooldown starts spent
+        app.update();
+        assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
+
+        //then one shot every fire_interval. 10/s is every 6 frames at 1/60, so
+        //60 frames of holding land about 10 shots; the ± is float rounding in
+        //the cooldown, not a different rate. Far from firing every frame (60).
+        for _ in 0..59 {
+            app.update();
+        }
+        let shots = SMG.magazine_size - ammo_of(app.world(), player);
+        assert!((8..=12).contains(&shots), "{shots} shots in 60 frames");
+    }
+
+    #[test]
+    fn an_empty_magazine_holds_fire_and_r_reloads() {
+        let (mut app, window, _camera, player) = test_app();
+        warm_up(&mut app);
+        app.world_mut()
+            .entity_mut(player)
+            .get_mut::<Weapon>()
+            .unwrap()
+            .ammo = 0;
+
+        //dry: the click spends nothing and spawns nothing
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), 0);
+        assert!(bullets(app.world_mut()).is_empty());
+
+        //R refills the magazine...
+        press_key(&mut app, window, KeyCode::KeyR);
+        assert_eq!(ammo_of(app.world(), player), SMG.magazine_size);
+
+        //...and the gun fires again
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
+        assert_eq!(bullets(app.world_mut()).len(), 1);
+    }
+
+    #[test]
+    fn spread_keeps_shots_inside_the_cone() {
+        //the real SMG, spread and all
+        let (mut app, window, _camera, _player) = test_app_with(SMG);
+        warm_up(&mut app);
+
+        //hold the trigger long enough for a handful of shots, then let them land
+        hold(&mut app, window);
+        for _ in 0..120 {
+            app.update();
+        }
+        for _ in 0..10 {
+            app.update();
+        }
+
+        let spheres = impact_spheres(app.world_mut());
+        assert!(spheres.len() >= 10, "only {} impacts", spheres.len());
+        //the camera sits at the origin aiming down -Z: every impact must sit
+        //inside the SMG's cone around that aim
+        let aim = Vec3::NEG_Z;
+        for impact in &spheres {
+            let off_axis = aim.dot(impact.normalize()).acos();
+            assert!(
+                off_axis <= SMG.spread + 1e-3,
+                "impact {impact:?} is {off_axis:?} rad off the aim"
+            );
+        }
+        //and the shots are not all in the same place: spread actually moves them
+        assert!(
+            spheres.windows(2).any(|pair| pair[0] != pair[1]),
+            "{spheres:?}"
+        );
+    }
+
+    #[test]
+    fn a_weapon_with_a_fire_sound_spawns_a_player_for_it() {
+        //any existing file will do: the loader only reads bytes, and the test
+        //app has no audio sink that would decode them
+        let (mut app, window, _camera, _player) = test_app_with(WeaponDef {
+            fire_sound: Some("models/weapon1.glb"),
+            ..precise_def()
+        });
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        let world = app.world_mut();
+        let players = world
+            .query_filtered::<&AudioPlayer, ()>()
+            .iter(world)
+            .count();
+        assert_eq!(players, 1);
     }
 }

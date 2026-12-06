@@ -5,6 +5,8 @@ use bevy::{
 };
 use bevy_fps_controller::controller::*;
 
+use crate::weapon::Weapon;
+
 #[derive(Component)]
 pub struct DebugHud;
 
@@ -31,6 +33,7 @@ pub fn spawn_debug_hud(commands: &mut Commands) {
 pub fn update_debug_hud(
     mut mouse_events: MessageReader<MouseMotion>,
     input: Single<&FpsControllerInput>,
+    weapon: Single<&Weapon, With<LogicalPlayer>>,
     diagnostics: Res<DiagnosticsStore>,
     mut text: Single<&mut Text, With<DebugHud>>,
 ) {
@@ -45,12 +48,15 @@ pub fn update_debug_hud(
         .and_then(|d| d.average())
         .unwrap_or(0.0);
     text.0 = format!(
-        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nmouse: {:+9.0} , {:+9.0}\narrow keys: look (RDP test)",
+        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nmouse: {:+9.0} , {:+9.0}\narrow keys: look (RDP test)\nweapon: {} {}/{} (R reload)",
         fps,
         input.yaw.to_degrees(),
         input.pitch.to_degrees(),
         dx,
-        dy
+        dy,
+        weapon.def.name,
+        weapon.ammo,
+        weapon.def.magazine_size
     );
 }
 
@@ -62,10 +68,11 @@ mod tests {
         prelude::*,
         time::TimeUpdateStrategy,
     };
-    use bevy_fps_controller::controller::FpsControllerInput;
+    use bevy_fps_controller::controller::{FpsControllerInput, LogicalPlayer};
     use std::time::Duration;
 
     use super::{update_debug_hud, DebugHud};
+    use crate::weapon::{SMG, Weapon};
 
     //the HUD shows the frame rate from the frame-time diagnostics
     #[test]
@@ -81,7 +88,9 @@ mod tests {
         )))
         .add_systems(Update, update_debug_hud);
 
-        app.world_mut().spawn(FpsControllerInput::default());
+        //the HUD reads the equipped weapon, so the app needs a player carrying one
+        app.world_mut()
+            .spawn((FpsControllerInput::default(), LogicalPlayer, Weapon::new(SMG)));
         let hud = app.world_mut().spawn((Text::new("debug"), DebugHud)).id();
 
         //a few frames so the fps diagnostic has values to average

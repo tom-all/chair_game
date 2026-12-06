@@ -5,6 +5,7 @@ use bevy_fps_controller::controller::*;
 use bevy_rapier3d::prelude::*;
 
 use crate::health::Health;
+use crate::weapon::{SMG, Weapon};
 
 /// Moves the gun model from where it sits in its file into the camera's view.
 const GUN_VIEW_OFFSET: Vec3 = Vec3::new(-0.16, 0.09, 0.0);
@@ -57,6 +58,7 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
             },
         ))
         .insert(Health::full())
+        .insert(Weapon::new(SMG))
         .insert(CameraConfig {
             height_offset: -0.5,
         })
@@ -79,10 +81,11 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
         },
         RenderPlayer { logical_entity },
         //the gun sits at (0.27, -0.12, -0.16) in its file, which is outside
-        //bevy's default 45 degree fov, so shift it into the lower right of the view
+        //bevy's default 45 degree fov, so shift it into the lower right of the
+        //view; the model comes from the weapon the player spawns with
         children![(
             WorldAssetRoot(asset_server.load(
-                GltfAssetLabel::Scene(0).from_asset("models/weapon1.glb"),
+                GltfAssetLabel::Scene(0).from_asset(SMG.model),
             )),
             Transform::from_translation(GUN_VIEW_OFFSET),
         )],

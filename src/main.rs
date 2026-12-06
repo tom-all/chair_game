@@ -53,7 +53,12 @@ fn main() {
             Update,
             //fire_bullet first: it reads the lock state of this frame, so the click
             //that locks the cursor is consumed and only fires once already locked
-            (weapon::fire_bullet, camera::manage_cursor, debug_hud::update_debug_hud),
+            (
+                weapon::fire_bullet,
+                weapon::reload,
+                camera::manage_cursor,
+                debug_hud::update_debug_hud,
+            ),
         )
         .add_systems(
             Update,
