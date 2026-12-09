@@ -42,18 +42,24 @@ pub fn spawn_player(commands: &mut Commands, asset_server: &AssetServer) {
                 pitch: -TAU / 12.0,
                 ..default()
             },
-            FpsController {
+FpsController {
                 //radians per mouse count — lower = slower look
                 //NOTE: 100x reduction because testing over RDP inflates mouse counts
                 sensitivity: 0.001,
                 air_acceleration: 40.0,    //default 20
-                gravity: 26.0,      //default 23
-                walk_speed: 11.0,   //default 9
+                air_speed_cap: 5.0, //default 2
+                gravity: 34.0,      //default 23
+                walk_speed: 9.0,   //default 9
                 run_speed: 16.0,    //default 14
                 crouched_speed: 7.0,    //default 5
                 crouch_speed: 20.0,  //default 6
                 uncrouch_speed: 20.0,   //default 8
-                acceleration: 10.0,    //default 10
+                acceleration: 100.0,    //default 10
+                max_air_speed: 18.0,  //default 15
+                forward_speed: 30.0, //default 30
+                stop_speed: 1.0,    //default 1
+                friction: 100.0, //default 10
+                jump_speed: 12.77,    //default 8.5
                 ..default()
             },
         ))
