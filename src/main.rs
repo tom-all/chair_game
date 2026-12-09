@@ -37,9 +37,17 @@ fn main() {
     };
 
     let mut app = App::new();
+    // Step Rapier on the same fixed 64 Hz tick the fps controller uses.
+    // With the default variable timestep, physics integrated at the frame delta
+    // while the controller ticked at 1/64 s, so movement response varied with
+    // framerate. dt must match Time::<Fixed>::timestep() (Bevy default = 1/64).
+    app.insert_resource(TimestepMode::Fixed {
+        dt: 1.0 / 64.0,
+        substeps: 1,
+    });
     app.add_plugins(DefaultPlugins)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
-        .add_plugins(RapierPhysicsPlugin::<()>::default())
+        .add_plugins(RapierPhysicsPlugin::<()>::default().in_fixed_schedule())
         .add_plugins(FpsControllerPlugin)
         .add_plugins(net::client::NetClientPlugin)
         .add_systems(Startup, setup)
