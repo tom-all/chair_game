@@ -17,6 +17,8 @@ const TRACER_LIFETIME: f32 = 0.04;
 const TRACER_RADIUS: f32 = 0.0125 / 3.0;
 /// The radius of the yellow sphere that marks where a shot lands, in world units.
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
+/// How long an impact marker (the yellow sphere) stays visible, in seconds.
+const MARKER_LIFETIME: f32 = 3.0;
 /// The tip of the gun model in camera space: the front of the cone in
 /// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
 /// player::GUN_VIEW_OFFSET, so the tracer starts at the muzzle.
@@ -89,6 +91,14 @@ pub struct Tracer {
 #[derive(Component)]
 pub struct ImpactMarker {
     position: Vec3,
+    time_left: f32,
+}
+
+/// A landed shot's yellow sphere, already dropped at the impact point:
+/// `time_left` is MARKER_LIFETIME, counting down each frame until the sphere
+/// despawns.
+#[derive(Component)]
+pub struct ImpactMark {
     time_left: f32,
 }
 
@@ -304,7 +314,23 @@ pub fn spawn_impact_markers(
                 Mesh3d(mesh),
                 MeshMaterial3d(material),
                 Transform::from_translation(marker.position),
+                ImpactMark { time_left: MARKER_LIFETIME },
             ));
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+//despawn impact spheres once their lifetime runs out
+pub fn expire_impact_marks(
+    time: Res<Time>,
+    mut marks: Query<(Entity, &mut ImpactMark)>,
+    mut commands: Commands,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut mark) in &mut marks {
+        mark.time_left -= dt;
+        if mark.time_left <= 0.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -364,7 +390,10 @@ mod tests {
         //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
         .init_asset::<AudioSource>()
         .init_asset_loader::<AudioLoader>()
-        .add_systems(Update, (fire_tracer, reload, expire_tracers, spawn_impact_markers));
+        .add_systems(
+            Update,
+            (fire_tracer, reload, expire_tracers, spawn_impact_markers, expire_impact_marks),
+        );
 
         let world = app.world_mut();
         let window = world.spawn((
@@ -488,10 +517,10 @@ mod tests {
             .collect()
     }
 
-    //the impact spheres: mesh entities that are not tracers
+    //the impact spheres: the entities carrying the marker's countdown
     fn impact_spheres(world: &mut World) -> Vec<Vec3> {
         world
-            .query_filtered::<&Transform, (With<Mesh3d>, Without<Tracer>)>()
+            .query_filtered::<&Transform, With<ImpactMark>>()
             .iter(world)
             .map(|t| t.translation)
             .collect()
@@ -647,6 +676,31 @@ mod tests {
         let spheres = impact_spheres(app.world_mut());
         assert_eq!(spheres.len(), 1, "{spheres:?}");
         assert!(spheres[0].abs_diff_eq(impact, 1e-2), "{spheres:?}");
+    }
+
+    #[test]
+    fn impact_markers_despawn_after_three_seconds() {
+        let (mut app, window, _camera, _player) = test_app();
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        //let the tracer fade and the sphere drop: a few frames past the click
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(impact_spheres(app.world_mut()).len(), 1);
+
+        //2.5 s of life is not yet 3: the sphere is still on the wall
+        for _ in 0..150 {
+            app.update();
+        }
+        assert_eq!(impact_spheres(app.world_mut()).len(), 1);
+
+        //3 s is 180 frames at 60 fps: past that the sphere is gone
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(impact_spheres(app.world_mut()).is_empty());
     }
 
     //a dummy target standing between the camera and the wall: health and a

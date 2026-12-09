@@ -79,7 +79,14 @@ fn main() {
             )
                 .chain(),
         )
-        .add_systems(Update, (weapon::expire_tracers, weapon::spawn_impact_markers))
+        .add_systems(
+            Update,
+            (
+                weapon::expire_tracers,
+                weapon::spawn_impact_markers,
+                weapon::expire_impact_marks,
+            ),
+        )
         .init_resource::<dummy::DummySpawner>()
         .add_systems(
             Update,
