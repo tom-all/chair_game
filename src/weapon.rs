@@ -615,7 +615,9 @@ mod tests {
             .entity_mut(camera)
             .insert(Transform::from_rotation(Quat::from_rotation_y(-std::f32::consts::PI / 2.0)));
         warm_up(&mut app);
-        click(&mut app, window);
+        //the tracer lives a single frame: check it on the frame the shot fires
+        hold(&mut app, window);
+        app.update();
 
         let mut world = app.world_mut();
         let spawned = tracers(world);
