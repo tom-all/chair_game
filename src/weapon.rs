@@ -11,12 +11,15 @@ use crate::hitbox::{Headshot, Hitbox};
 
 /// How far a shot travels before giving up, in world units.
 const MAX_TOI: f32 = 100.0;
-/// How long a tracer stays visible, in seconds.
-const TRACER_LIFETIME: f32 = 0.04;
+/// How many frames a tracer stays visible. A shot fires in one frame and the
+/// tracer is gone by the next, whatever the frame rate.
+const TRACER_FRAMES: u32 = 1;
 /// The tracer's radius, in world units.
 const TRACER_RADIUS: f32 = 0.0125 / 3.0;
 /// The radius of the yellow sphere that marks where a shot lands, in world units.
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
+/// How long an impact marker (the yellow sphere) stays visible, in seconds.
+const MARKER_LIFETIME: f32 = 3.0;
 /// The tip of the gun model in camera space: the front of the cone in
 /// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
 /// player::GUN_VIEW_OFFSET, so the tracer starts at the muzzle.
@@ -77,18 +80,26 @@ impl Weapon {
     }
 }
 
-/// A tracer line from muzzle to impact: the seconds it has left to show.
+/// A tracer line from muzzle to impact: the frames it has left to show.
 #[derive(Component)]
 pub struct Tracer {
-    time_left: f32,
+    frames_left: u32,
 }
 
 /// A pending impact marker: a yellow sphere that appears at the shot's impact
-/// point as the tracer fades. `time_left` is TRACER_LIFETIME, counting down
+/// point as the tracer fades. `frames_left` is TRACER_FRAMES, counting down
 /// each frame.
 #[derive(Component)]
 pub struct ImpactMarker {
     position: Vec3,
+    frames_left: u32,
+}
+
+/// A landed shot's yellow sphere, already dropped at the impact point:
+/// `time_left` is MARKER_LIFETIME, counting down each frame until the sphere
+/// despawns.
+#[derive(Component)]
+pub struct ImpactMark {
     time_left: f32,
 }
 
@@ -200,12 +211,12 @@ pub fn fire_tracer(
             rotation: Quat::from_rotation_arc(Vec3::Y, dir),
             ..default()
         },
-        Tracer { time_left: TRACER_LIFETIME },
+        Tracer { frames_left: TRACER_FRAMES },
     ));
     //the sphere drops where the shot landed, the same moment the tracer fades
     commands.spawn(ImpactMarker {
         position: impact,
-        time_left: TRACER_LIFETIME,
+        frames_left: TRACER_FRAMES,
     });
 }
 
@@ -264,16 +275,16 @@ pub fn reload(
     }
 }
 
-//despawn tracers once their lifetime runs out
+//despawn tracers once their lifetime runs out. The frame the shot fires in is
+//not counted — a tracer spawned by fire_tracer is not visible to this system
+//until the next frame — so a one-frame tracer shows exactly its firing frame.
 pub fn expire_tracers(
-    time: Res<Time>,
     mut tracers: Query<(Entity, &mut Tracer)>,
     mut commands: Commands,
 ) {
-    let dt = time.delta_secs();
     for (entity, mut tracer) in &mut tracers {
-        tracer.time_left -= dt;
-        if tracer.time_left <= 0.0 {
+        tracer.frames_left = tracer.frames_left.saturating_sub(1);
+        if tracer.frames_left == 0 {
             commands.entity(entity).despawn();
         }
     }
@@ -282,16 +293,14 @@ pub fn expire_tracers(
 //count down the pending impacts and, as the tracer fades, drop a
 //yellow sphere at the impact point
 pub fn spawn_impact_markers(
-    time: Res<Time>,
     mut markers: Query<(Entity, &mut ImpactMarker)>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let dt = time.delta_secs();
     for (entity, mut marker) in &mut markers {
-        marker.time_left -= dt;
-        if marker.time_left <= 0.0 {
+        marker.frames_left = marker.frames_left.saturating_sub(1);
+        if marker.frames_left == 0 {
             let mesh = meshes.add(Sphere {
                 radius: IMPACT_SPHERE_RADIUS,
             });
@@ -304,7 +313,23 @@ pub fn spawn_impact_markers(
                 Mesh3d(mesh),
                 MeshMaterial3d(material),
                 Transform::from_translation(marker.position),
+                ImpactMark { time_left: MARKER_LIFETIME },
             ));
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+//despawn impact spheres once their lifetime runs out
+pub fn expire_impact_marks(
+    time: Res<Time>,
+    mut marks: Query<(Entity, &mut ImpactMark)>,
+    mut commands: Commands,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut mark) in &mut marks {
+        mark.time_left -= dt;
+        if mark.time_left <= 0.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -364,7 +389,10 @@ mod tests {
         //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
         .init_asset::<AudioSource>()
         .init_asset_loader::<AudioLoader>()
-        .add_systems(Update, (fire_tracer, reload, expire_tracers, spawn_impact_markers));
+        .add_systems(
+            Update,
+            (fire_tracer, reload, expire_tracers, spawn_impact_markers, expire_impact_marks),
+        );
 
         let world = app.world_mut();
         let window = world.spawn((
@@ -488,10 +516,10 @@ mod tests {
             .collect()
     }
 
-    //the impact spheres: mesh entities that are not tracers
+    //the impact spheres: the entities carrying the marker's countdown
     fn impact_spheres(world: &mut World) -> Vec<Vec3> {
         world
-            .query_filtered::<&Transform, (With<Mesh3d>, Without<Tracer>)>()
+            .query_filtered::<&Transform, With<ImpactMark>>()
             .iter(world)
             .map(|t| t.translation)
             .collect()
@@ -501,7 +529,9 @@ mod tests {
     fn fires_at_the_wall_and_not_the_player() {
         let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
-        click(&mut app, window);
+        //the tracer lives a single frame: check it on the frame the shot fires
+        hold(&mut app, window);
+        app.update();
 
         let mut world = app.world_mut();
         let spawned = tracers(world);
@@ -585,7 +615,9 @@ mod tests {
             .entity_mut(camera)
             .insert(Transform::from_rotation(Quat::from_rotation_y(-std::f32::consts::PI / 2.0)));
         warm_up(&mut app);
-        click(&mut app, window);
+        //the tracer lives a single frame: check it on the frame the shot fires
+        hold(&mut app, window);
+        app.update();
 
         let mut world = app.world_mut();
         let spawned = tracers(world);
@@ -604,7 +636,7 @@ mod tests {
             "{transform:?}"
         );
 
-        //the tracer is gone once its lifetime runs out: 40 ms is 2.4 frames
+        //the tracer lives a single frame, so it is long gone by now
         for _ in 0..6 {
             app.update();
         }
@@ -615,13 +647,13 @@ mod tests {
     fn tracer_despawns_after_its_lifetime() {
         let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
-        click(&mut app, window);
+        hold(&mut app, window);
+        //the frame the shot fires in still shows the tracer
+        app.update();
         assert_eq!(tracers(app.world_mut()).len(), 1);
 
-        //40 ms is 2.4 frames at 60 fps
-        for _ in 0..6 {
-            app.update();
-        }
+        //the tracer lives a single frame: the next frame it is gone
+        app.update();
         assert!(tracers(app.world_mut()).is_empty());
     }
 
@@ -629,24 +661,45 @@ mod tests {
     fn impact_marker_appears_as_the_tracer_fades() {
         let (mut app, window, _camera, _player) = test_app();
         warm_up(&mut app);
-        click(&mut app, window);
-        assert_eq!(tracers(app.world_mut()).len(), 1);
-
-        //the first frames of the tracer's life show the line and no marker yet
+        hold(&mut app, window);
+        //the frame the shot fires in: the tracer line is up, no marker yet
         app.update();
         assert_eq!(tracers(app.world_mut()).len(), 1);
         assert!(impact_spheres(app.world_mut()).is_empty());
 
-        //40 ms is 2.4 frames at 60 fps: a few more frames and the tracer fades,
-        //dropping the sphere at the impact point the same frame
-        for _ in 0..5 {
-            app.update();
-        }
+        //the next frame the tracer is gone and the sphere has dropped at the
+        //impact point
+        app.update();
         assert!(tracers(app.world_mut()).is_empty());
         let impact = Vec3::new(0.0, 0.0, -4.5);
         let spheres = impact_spheres(app.world_mut());
         assert_eq!(spheres.len(), 1, "{spheres:?}");
         assert!(spheres[0].abs_diff_eq(impact, 1e-2), "{spheres:?}");
+    }
+
+    #[test]
+    fn impact_markers_despawn_after_three_seconds() {
+        let (mut app, window, _camera, _player) = test_app();
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        //let the tracer fade and the sphere drop: a few frames past the click
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(impact_spheres(app.world_mut()).len(), 1);
+
+        //2.5 s of life is not yet 3: the sphere is still on the wall
+        for _ in 0..150 {
+            app.update();
+        }
+        assert_eq!(impact_spheres(app.world_mut()).len(), 1);
+
+        //3 s is 180 frames at 60 fps: past that the sphere is gone
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(impact_spheres(app.world_mut()).is_empty());
     }
 
     //a dummy target standing between the camera and the wall: health and a
@@ -760,7 +813,8 @@ mod tests {
         assert_eq!(ammo_of(app.world(), player), SMG.magazine_size);
 
         //...and the gun fires again
-        click(&mut app, window);
+        hold(&mut app, window);
+        app.update();
         assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
         assert_eq!(tracers(app.world_mut()).len(), 1);
     }
