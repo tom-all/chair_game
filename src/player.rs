@@ -48,7 +48,7 @@ FpsController {
                 sensitivity: 0.001,
                 air_acceleration: 40.0,    //default 20
                 air_speed_cap: 5.0, //default 2
-                gravity: 34.0,      //default 23
+                gravity: 38.0,      //default 23
                 walk_speed: 9.0,   //default 9
                 run_speed: 16.0,    //default 14
                 crouched_speed: 7.0,    //default 5

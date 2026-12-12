@@ -4,6 +4,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_fps_controller::controller::*;
+use bevy_rapier3d::prelude::Velocity;
 
 use crate::weapon::Weapon;
 
@@ -34,6 +35,9 @@ pub fn update_debug_hud(
     mut mouse_events: MessageReader<MouseMotion>,
     input: Single<&FpsControllerInput>,
     weapon: Single<&Weapon, With<LogicalPlayer>>,
+    //horizontal speed - the number that matters for movement/slide tuning
+    //(run 16, slide min 12, slide cap 21); persistent, safe to read in Update
+    velocity: Single<&Velocity, With<LogicalPlayer>>,
     diagnostics: Res<DiagnosticsStore>,
     mut text: Single<&mut Text, With<DebugHud>>,
 ) {
@@ -48,10 +52,11 @@ pub fn update_debug_hud(
         .and_then(|d| d.average())
         .unwrap_or(0.0);
     text.0 = format!(
-        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nmouse: {:+9.0} , {:+9.0}\narrow keys: look (RDP test)\nweapon: {} {}/{} (R reload)",
+        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nspeed: {:6.1}\nmouse: {:+9.0} , {:+9.0}\nweapon: {} {}/{} (R reload)",
         fps,
         input.yaw.to_degrees(),
         input.pitch.to_degrees(),
+        velocity.linear.xz().length(),
         dx,
         dy,
         weapon.def.name,
@@ -69,6 +74,7 @@ mod tests {
         time::TimeUpdateStrategy,
     };
     use bevy_fps_controller::controller::{FpsControllerInput, LogicalPlayer};
+    use bevy_rapier3d::prelude::Velocity;
     use std::time::Duration;
 
     use super::{update_debug_hud, DebugHud};
@@ -89,8 +95,12 @@ mod tests {
         .add_systems(Update, update_debug_hud);
 
         //the HUD reads the equipped weapon, so the app needs a player carrying one
-        app.world_mut()
-            .spawn((FpsControllerInput::default(), LogicalPlayer, Weapon::new(SMG)));
+        app.world_mut().spawn((
+            FpsControllerInput::default(),
+            LogicalPlayer,
+            Weapon::new(SMG),
+            Velocity::zero(),
+        ));
         let hud = app.world_mut().spawn((Text::new("debug"), DebugHud)).id();
 
         //a few frames so the fps diagnostic has values to average
@@ -106,6 +116,10 @@ mod tests {
         assert!(
             text.contains("60"),
             "HUD should show ~60 fps under the 1/60 s manual clock: {text}"
+        );
+        assert!(
+            text.contains("speed"),
+            "HUD should contain the speed line: {text}"
         );
     }
 }

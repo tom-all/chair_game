@@ -17,11 +17,14 @@ const SLIDE_FORCE: f32 = 32.0; // m/s² push along locked dir, decays linearly
 const SLIDE_DURATION: f32 = 1.2; // s for force to decay 1 -> 0
 const SLIDE_FRICTION: f32 = 1.0; // controller friction while sliding (vs 100 normal)
 const SLIDE_MAX_SPEED: f32 = 21.0; // horizontal cap while sliding (~1.3x run)
+const SLIDE_STEER_RATE: f32 = 120.0; // deg/s the slide dir chases camera yaw (Straftat carve)
 const SLIDE_JUMP_BURST: f32 = 5.0; // +m/s along dir on slide jump
 const SLIDE_JUMP_CAP: f32 = 24.0; // horizontal cap during burst grace
 const BURST_GRACE: f32 = 0.4; // s the raised air cap stays up after a slide jump
 const SLIDE_AIR_GRACE: f32 = 0.3; // s of airborne tolerance before a slide ends (crouch-drop stutter + ledge hops)
-const SLIDE_FOV_KICK: f32 = 11.0; // extra degrees of vertical FOV while sliding
+const SLIDE_FOV_KICK: f32 = 15.0; // extra degrees of vertical FOV while sliding
+const SPRINT_FOV_KICK: f32 = 8.0; // extra degrees while actually sprinting (stacks with slide)
+const RUN_FOV_MIN_SPEED: f32 = 10.0; // sprint FOV only above this speed (walk is 9)
 const SLIDE_FOV_LERP: f32 = 8.0; // FOV smoothing rate (1/s)
 
 #[derive(Component)]
@@ -116,6 +119,15 @@ fn slide_control(
                 continue;
             }
 
+            // crouch released -> slide ends, no burst. Placed AFTER the
+            // slide-jump check so jump + crouch-release on the same tick
+            // still gets the burst (wiki: "jump and let go of crouch during
+            // a slide to cancel it, giving you a burst of speed").
+            if !input.crouch {
+                end_slide(&mut controller, &mut slide, true);
+                continue;
+            }
+
             // Airborne tolerance: crouching shrinks the collider around its
             // center, so the player briefly drops away from the floor and the
             // ground cast misses for ~0.2 s (0.75 m drop at gravity 34 ≈ 13
@@ -133,7 +145,21 @@ fn slide_control(
                 slide.air_time = 0.0;
             }
 
-            // decaying force push along the world-locked direction
+            // Steering (Straftat carve): the slide direction chases the camera
+            // yaw at a limited rate and velocity follows the direction. Smooth
+            // turns keep up; fast flicks trail behind - the rate limit IS the
+            // "flick tax" from Straftat's CARVE widget.
+            let steer_target = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
+            slide.dir = rotate_toward_xz(
+                slide.dir,
+                steer_target,
+                SLIDE_STEER_RATE.to_radians() * dt,
+            );
+            let speed = velocity.linear.xz().length();
+            velocity.linear.x = slide.dir.x * speed;
+            velocity.linear.z = slide.dir.z * speed;
+
+            // decaying force push along the (now steered) slide direction
             slide.force_factor = (slide.force_factor - dt / SLIDE_DURATION).max(0.0);
             velocity.linear.x += slide.dir.x * SLIDE_FORCE * slide.force_factor * dt;
             velocity.linear.z += slide.dir.z * SLIDE_FORCE * slide.force_factor * dt;
@@ -181,6 +207,22 @@ fn mouse_back_crouch(
     }
 }
 
+/// Rotate `from` toward `to` in the XZ plane by at most `max_angle` radians.
+/// Both expected unit-ish in XZ; used for the slide's rate-limited carve.
+fn rotate_toward_xz(from: Vec3, to: Vec3, max_angle: f32) -> Vec3 {
+    use std::f32::consts::{PI, TAU};
+    let a0 = from.z.atan2(from.x);
+    let a1 = to.z.atan2(to.x);
+    let mut delta = a1 - a0;
+    if delta > PI {
+        delta -= TAU;
+    } else if delta < -PI {
+        delta += TAU;
+    }
+    let a = a0 + delta.clamp(-max_angle, max_angle);
+    Vec3::new(a.cos(), 0.0, a.sin())
+}
+
 fn cap_horizontal(vel: &mut Vec3, cap: f32) {
     let hspeed = vel.xz().length();
     if hspeed > cap && hspeed > 0.0 {
@@ -206,18 +248,28 @@ fn end_slide(controller: &mut FpsController, slide: &mut Slide, restore_air_cap:
 fn slide_fov(
     time: Res<Time>,
     mut cameras: Query<(&RenderPlayer, &mut Projection)>,
-    slides: Query<&Slide>,
+    players: Query<(&Slide, &Velocity), With<LogicalPlayer>>,
 ) {
     let base = crate::player::VERTICAL_FOV_DEGREES.to_radians();
     for (render_player, mut projection) in &mut cameras {
-        let Ok(slide) = slides.get(render_player.logical_entity) else {
+        let Ok((slide, velocity)) = players.get(render_player.logical_entity) else {
             continue;
         };
-        let target = if slide.active {
-            base + SLIDE_FOV_KICK.to_radians()
-        } else {
-            base
-        };
+        // Straftat-style FOV tiers: run, slide, and both stack. Run is keyed
+        // off SPEED, not the sprint key: FpsControllerInput.sprint is transient
+        // (the controller's clear_input resets it between frames), so reading
+        // it from an Update system flips with the fixed-tick cadence and the
+        // FOV target oscillates - which shook the gun (a camera child) back
+        // and forth while sprinting. Speed is persistent state, and Straftat's
+        // own FOV fields are speed-driven.
+        let running = velocity.linear.xz().length() >= RUN_FOV_MIN_SPEED;
+        let mut target = base;
+        if running {
+            target += SPRINT_FOV_KICK.to_radians();
+        }
+        if slide.active {
+            target += SLIDE_FOV_KICK.to_radians();
+        }
         if let Projection::Perspective(p) = &mut *projection {
             p.fov += (target - p.fov) * (SLIDE_FOV_LERP * time.delta_secs()).min(1.0);
         }
