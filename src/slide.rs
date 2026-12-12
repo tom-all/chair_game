@@ -20,7 +20,8 @@ const SLIDE_MAX_SPEED: f32 = 21.0; // horizontal cap while sliding (~1.3x run)
 const SLIDE_STEER_RATE: f32 = 120.0; // deg/s the slide dir chases camera yaw (Straftat carve)
 const SLIDE_JUMP_BURST: f32 = 5.0; // +m/s along dir on slide jump
 const SLIDE_JUMP_CAP: f32 = 24.0; // horizontal cap during burst grace
-const BURST_GRACE: f32 = 0.4; // s the raised air cap stays up after a slide jump
+const BURST_GRACE: f32 = 0.7; // s slide overrides (friction/accel/air cap) stay up after a slide jump - covers a full jump arc (~0.67 s at gravity 38)
+const CROUCH_EASE_FRICTION: f32 = 4.0; // friction while easing into crouch speed (100 = instant snap); ~0.2 s from 16 to 7
 const SLIDE_AIR_GRACE: f32 = 0.3; // s of airborne tolerance before a slide ends (crouch-drop stutter + ledge hops)
 const SLIDE_FOV_KICK: f32 = 15.0; // extra degrees of vertical FOV while sliding
 const SPRINT_FOV_KICK: f32 = 8.0; // extra degrees while actually sprinting (stacks with slide)
@@ -34,6 +35,7 @@ pub struct Slide {
     cooldown: f32,
     burst_grace: f32,
     air_time: f32,
+    crouch_easing: bool, // mid-deceleration from run speed into crouch speed
     dir: Vec3, // world-locked slide direction (XZ, normalized)
     saved_friction: f32,
     saved_acceleration: f32,
@@ -48,6 +50,7 @@ impl Slide {
             cooldown: 0.0,
             burst_grace: 0.0,
             air_time: 0.0,
+            crouch_easing: false,
             dir: Vec3::ZERO,
             // captured once from the real controller, so local tuning of those
             // fields in player.rs is picked up automatically
@@ -98,22 +101,34 @@ fn slide_control(
         let grounded = controller.ground_tick >= 1;
         let hspeed = velocity.linear.xz().length();
 
-        // burst grace: keep the raised air-speed cap up a moment after a slide jump
+        // burst grace: slide physics overrides (friction, acceleration, air
+        // cap) stay up after a slide jump so the burst survives the jump tick
+        // and the whole flight; restore everything when the grace expires
         if slide.burst_grace > 0.0 {
             slide.burst_grace = (slide.burst_grace - dt).max(0.0);
             if slide.burst_grace <= 0.0 && !slide.active {
+                controller.friction = slide.saved_friction;
+                controller.acceleration = slide.saved_acceleration;
                 controller.max_air_speed = slide.saved_max_air_speed;
             }
         }
 
         // ---- already sliding: force, cap, end conditions ----
         if slide.active {
-            // slide jump: jump pressed while grounded mid-slide -> burst + end
+            // slide jump: jump pressed while grounded mid-slide -> burst + end.
+            // End the slide STATE but keep the physics overrides through the
+            // burst grace: restoring friction-100 on the jump tick would let
+            // the controller zero the burst before the player is even
+            // airborne, and with crouch still held the crouch-wish (7) would
+            // snap what's left to crouch speed mid-flight.
             if input.jump && grounded {
                 velocity.linear.x += slide.dir.x * SLIDE_JUMP_BURST;
                 velocity.linear.z += slide.dir.z * SLIDE_JUMP_BURST;
                 cap_horizontal(&mut velocity.linear, SLIDE_JUMP_CAP);
-                end_slide(&mut controller, &mut slide, false); // air cap stays up
+                slide.active = false;
+                slide.force_factor = 0.0;
+                slide.air_time = 0.0;
+                slide.crouch_easing = false;
                 controller.max_air_speed = SLIDE_JUMP_CAP;
                 slide.burst_grace = BURST_GRACE;
                 continue;
@@ -187,6 +202,29 @@ fn slide_control(
             controller.friction = SLIDE_FRICTION;
             controller.acceleration = 0.0; // kill wish-dir influence -> world-locked
             controller.max_air_speed = controller.max_air_speed.max(SLIDE_MAX_SPEED);
+            slide.crouch_easing = false; // the slide owns the friction now
+        }
+
+        // ---- crouch ease ----
+        // Sprinting into a crouch normally snaps 16 -> 7 instantly (friction
+        // 100 + accel 100). While easing, friction temporarily drops to
+        // CROUCH_EASE_FRICTION so the slowdown reads as a deceleration
+        // (~0.2 s from run speed). Never fights the slide: skipped while a
+        // slide is active or its burst grace holds the overrides.
+        let crouch_floor = controller.crouched_speed + 0.5;
+        if slide.crouch_easing {
+            if !input.crouch || !grounded || slide.active || hspeed <= crouch_floor {
+                controller.friction = slide.saved_friction;
+                slide.crouch_easing = false;
+            }
+        } else if !slide.active
+            && slide.burst_grace <= 0.0
+            && input.crouch
+            && grounded
+            && hspeed > crouch_floor
+        {
+            controller.friction = CROUCH_EASE_FRICTION;
+            slide.crouch_easing = true;
         }
     }
 }
