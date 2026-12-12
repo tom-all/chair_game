@@ -10,7 +10,7 @@ use crate::weapon::{SMG, Weapon};
 /// Moves the gun model from where it sits in its file into the camera's view.
 const GUN_VIEW_OFFSET: Vec3 = Vec3::new(-0.16, 0.09, 0.0);
 pub const SPAWN_POINT: Vec3 = Vec3::new(10.0, 10.0, -30.0);   //x,y,z (actually might by x,z,y)
-const VERTICAL_FOV_DEGREES: f32 = 59.0; // roughly 90° horizontal on 16:9
+pub const VERTICAL_FOV_DEGREES: f32 = 59.0; // roughly 90° horizontal on 16:9
 
 //player: two entities.
 //the "logical" player is the invisible physics body the controller drives,

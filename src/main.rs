@@ -6,6 +6,7 @@ mod hitbox;
 mod net;
 mod menu;
 mod player;
+mod slide;
 mod weapon;
 mod world;
 mod crosshair;
@@ -49,6 +50,7 @@ fn main() {
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins(RapierPhysicsPlugin::<()>::default().in_fixed_schedule())
         .add_plugins(FpsControllerPlugin)
+        .add_plugins(slide::SlidePlugin)
         .add_plugins(net::client::NetClientPlugin)
         .add_systems(Startup, setup)
         // The player is spawned in Startup, which runs after the OnEnter(Menu)
