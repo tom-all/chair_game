@@ -24,8 +24,7 @@ const MARKER_LIFETIME: f32 = 3.0;
 /// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
 /// player::GUN_VIEW_OFFSET, so the tracer starts at the muzzle.
 const MUZZLE_OFFSET: Vec3 = Vec3::new(0.1133, -0.0266, -0.2039);
-///Damage per shot, in health points: the body, and the head (multiplied).
-const BODY_DAMAGE: f32 = 25.0;
+///How much a headshot multiplies the weapon's body damage.
 const HEADSHOT_MULTIPLIER: f32 = 2.0;
 
 /// One weapon's stats. A new weapon is a new entry in [`WEAPONS`].
@@ -33,7 +32,8 @@ const HEADSHOT_MULTIPLIER: f32 = 2.0;
 pub struct WeaponDef {
     /// Display name, shown by the debug HUD.
     pub name: &'static str,
-    /// Shots per second while the trigger is held.
+    /// Shots per second, at most: the gap between shots is 1 / fire_rate,
+    /// however the trigger is pressed.
     pub fire_rate: f32,
     /// Half-angle of the cone shots scatter inside, in radians.
     pub spread: f32,
@@ -43,6 +43,12 @@ pub struct WeaponDef {
     pub model: &'static str,
     /// Sound played when firing; None while the weapon has no sound file.
     pub fire_sound: Option<&'static str>,
+    /// Damage per shot on the body, in health points; the headshot multiplier
+    /// applies on top.
+    pub damage: f32,
+    /// True: one shot per click. False: the trigger keeps firing while held,
+    /// at `fire_rate`.
+    pub semi_auto: bool,
 }
 
 /// The SMG: the gun that has always been in the game.
@@ -53,11 +59,26 @@ pub const SMG: WeaponDef = WeaponDef {
     magazine_size: 30,
     model: "models/weapon1.glb",
     fire_sound: None, // no sound files yet
+    damage: 25.0,
+    semi_auto: false,
 };
 
-/// Every weapon in the game. Number-key switching arrives with the second one.
-#[allow(dead_code)] // the registry a new weapon joins; switching is what reads it
-pub const WEAPONS: [WeaponDef; 1] = [SMG];
+/// The sniper rifle: one shot per click, four seconds between them, and 75
+/// damage a round. It carries the SMG's model for now.
+pub const SNIPER: WeaponDef = WeaponDef {
+    name: "Sniper Rifle",
+    fire_rate: 0.25, // one shot every 4 s
+    spread: 0.0,     // a sniper does not scatter
+    magazine_size: 5,
+    model: "models/weapon1.glb",
+    fire_sound: None,
+    damage: 75.0,
+    semi_auto: true,
+};
+
+/// Every weapon in the game, in the order the number keys equip them: 1 is the
+/// SMG, 2 the sniper rifle.
+pub const WEAPONS: [WeaponDef; 2] = [SMG, SNIPER];
 
 /// The weapon a player carries: its stats, the rounds left in the magazine and
 /// the seconds until another shot. Sits on the logical player.
@@ -103,8 +124,9 @@ pub struct ImpactMark {
     time_left: f32,
 }
 
-//left mouse fires while the cursor is locked: a held trigger keeps firing at
-//the weapon's rate until the magazine runs dry. This must run before
+//left mouse fires while the cursor is locked: an automatic weapon keeps firing
+//at its rate while the trigger is held, a semi-automatic one only on the click
+//that presses it, until the magazine runs dry. This must run before
 //manage_cursor (see main.rs), so the click that locks the cursor still sees the
 //old state and is consumed: the first shot only goes off once the cursor is
 //already locked.
@@ -130,14 +152,22 @@ pub fn fire_tracer(
     //apart still respect the rate
     weapon.cooldown = (weapon.cooldown - time.delta_secs()).max(0.0);
 
-    if cursor.grab_mode != CursorGrabMode::Locked || !mouse.pressed(MouseButton::Left) {
+    //a semi-auto weapon fires on the click that presses the trigger; an
+    //automatic one keeps firing while it is held
+    let trigger = if weapon.def.semi_auto {
+        mouse.just_pressed(MouseButton::Left)
+    } else {
+        mouse.pressed(MouseButton::Left)
+    };
+    if cursor.grab_mode != CursorGrabMode::Locked || !trigger {
         return;
     }
     //a dry magazine holds fire: no shot, no sound
     if weapon.ammo == 0 {
         return;
     }
-    //the rate: a held trigger fires again only once the cooldown counts down
+    //the rate: the next shot waits for the cooldown out, however the trigger
+    //is pressed
     if weapon.cooldown > 0.0 {
         return;
     }
@@ -177,8 +207,8 @@ pub fn fire_tracer(
         && let Ok((hitbox, head)) = hitboxes.get(hit_entity)
     {
         let amount = match head {
-            Some(_) => BODY_DAMAGE * HEADSHOT_MULTIPLIER,
-            None => BODY_DAMAGE,
+            Some(_) => weapon.def.damage * HEADSHOT_MULTIPLIER,
+            None => weapon.def.damage,
         };
         if let Ok(mut health) = healths.get_mut(hitbox.0) {
             health.damage(amount);
@@ -275,6 +305,26 @@ pub fn reload(
     }
 }
 
+//the number keys equip the weapon in that slot, like a rack: 1 is the SMG,
+//2 the sniper rifle; a third weapon extends the key list. Switching hands out
+//a fresh magazine (the reserve is infinite anyway) and a spent cooldown. The
+//viewmodel is not swapped: every weapon carries the same model for now, so
+//there is nothing to swap yet.
+pub fn switch_weapons(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut weapon: Single<&mut Weapon, With<LogicalPlayer>>,
+) {
+    let slot = [KeyCode::Digit1, KeyCode::Digit2]
+        .into_iter()
+        .position(|key| keys.just_pressed(key));
+    let Some(&def) = slot.and_then(|slot| WEAPONS.get(slot)) else {
+        return;
+    };
+    weapon.def = def;
+    weapon.ammo = def.magazine_size;
+    weapon.cooldown = 0.0;
+}
+
 //despawn tracers once their lifetime runs out. The frame the shot fires in is
 //not counted — a tracer spawned by fire_tracer is not visible to this system
 //until the next frame — so a one-frame tracer shows exactly its firing frame.
@@ -366,6 +416,16 @@ mod tests {
         }
     }
 
+    //a semi-automatic weapon fast enough that no cooldown is in the way: the
+    //one-shot-per-click rule on its own, without the sniper's slow rate
+    fn semi_def() -> WeaponDef {
+        WeaponDef {
+            fire_rate: 60.0,
+            semi_auto: true,
+            ..precise_def()
+        }
+    }
+
     //camera at the origin looking down -Z; the player's collider sits around the
     //camera, and a wall stands 5 m ahead.
     fn test_app() -> (App, Entity, Entity, Entity) {
@@ -391,7 +451,14 @@ mod tests {
         .init_asset_loader::<AudioLoader>()
         .add_systems(
             Update,
-            (fire_tracer, reload, expire_tracers, spawn_impact_markers, expire_impact_marks),
+            (
+                fire_tracer,
+                reload,
+                switch_weapons,
+                expire_tracers,
+                spawn_impact_markers,
+                expire_impact_marks,
+            ),
         );
 
         let world = app.world_mut();
@@ -732,7 +799,7 @@ mod tests {
         //the aim ray goes straight down -Z at y = 0, through the body
         assert_eq!(
             health_of(app.world(), target),
-            MAX_HEALTH - BODY_DAMAGE
+            MAX_HEALTH - SMG.damage
         );
     }
 
@@ -747,8 +814,38 @@ mod tests {
 
         assert_eq!(
             health_of(app.world(), target),
-            MAX_HEALTH - BODY_DAMAGE * HEADSHOT_MULTIPLIER
+            MAX_HEALTH - SMG.damage * HEADSHOT_MULTIPLIER
         );
+    }
+
+    #[test]
+    fn the_sniper_deals_75_body_damage() {
+        let (mut app, window, _camera, _player) = test_app_with(SNIPER);
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, 0.0, -2.5));
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        //the aim ray goes straight down -Z at y = 0, through the body: 75 of
+        //the target's 100 health in one shot
+        assert_eq!(health_of(app.world(), target), MAX_HEALTH - 75.0);
+    }
+
+    #[test]
+    fn the_snipers_headshot_doubles_its_damage() {
+        let (mut app, window, _camera, _player) = test_app_with(SNIPER);
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -2.625, -2.5));
+        //150 on the head is more than a full-health target holds: give it the
+        //health to show the exact number
+        app.world_mut()
+            .entity_mut(target)
+            .insert(Health {
+                current: 1000.0,
+                max: 1000.0,
+            });
+        warm_up(&mut app);
+        click(&mut app, window);
+
+        assert_eq!(health_of(app.world(), target), 1000.0 - 150.0);
     }
 
     #[test]
@@ -794,6 +891,52 @@ mod tests {
     }
 
     #[test]
+    fn a_semi_auto_trigger_fires_one_shot_per_click() {
+        let (mut app, window, _camera, player) = test_app_with(semi_def());
+        warm_up(&mut app);
+        click(&mut app, window);
+        click(&mut app, window);
+        //two clicks, two shots: each click's press fires once
+        assert_eq!(
+            ammo_of(app.world(), player),
+            semi_def().magazine_size - 2
+        );
+    }
+
+    #[test]
+    fn holding_a_semi_auto_trigger_fires_once() {
+        let (mut app, window, _camera, player) = test_app_with(semi_def());
+        warm_up(&mut app);
+        hold(&mut app, window);
+        //60 frames of holding: an automatic weapon at this rate would empty a
+        //third of the magazine; the semi-auto fires only the opening click
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_eq!(ammo_of(app.world(), player), semi_def().magazine_size - 1);
+    }
+
+    #[test]
+    fn the_sniper_waits_four_seconds_between_shots() {
+        let (mut app, window, _camera, player) = test_app_with(SNIPER);
+        warm_up(&mut app);
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), SNIPER.magazine_size - 1);
+
+        //the cooldown is 4 s: a second click right away finds it still spent
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), SNIPER.magazine_size - 1);
+
+        //4 s is 240 frames at 1/60 s; the slack covers the cooldown's float
+        //drift before the third click can fire
+        for _ in 0..250 {
+            app.update();
+        }
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), SNIPER.magazine_size - 2);
+    }
+
+    #[test]
     fn an_empty_magazine_holds_fire_and_r_reloads() {
         let (mut app, window, _camera, player) = test_app();
         warm_up(&mut app);
@@ -817,6 +960,30 @@ mod tests {
         app.update();
         assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
         assert_eq!(tracers(app.world_mut()).len(), 1);
+    }
+
+    #[test]
+    fn number_keys_switch_weapons_and_refill_the_magazine() {
+        let (mut app, window, _camera, player) = test_app();
+        warm_up(&mut app);
+        click(&mut app, window);
+        assert_eq!(ammo_of(app.world(), player), SMG.magazine_size - 1);
+
+        press_key(&mut app, window, KeyCode::Digit2);
+        {
+            let weapon = app.world().entity(player).get::<Weapon>().unwrap();
+            assert_eq!(weapon.def.name, SNIPER.name);
+            assert!(weapon.def.semi_auto);
+            //the switch hands out a fresh magazine, whatever the old one held
+            assert_eq!(weapon.ammo, SNIPER.magazine_size);
+        }
+
+        press_key(&mut app, window, KeyCode::Digit1);
+        {
+            let weapon = app.world().entity(player).get::<Weapon>().unwrap();
+            assert_eq!(weapon.def.name, SMG.name);
+            assert_eq!(weapon.ammo, SMG.magazine_size);
+        }
     }
 
     #[test]

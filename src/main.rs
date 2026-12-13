@@ -66,6 +66,7 @@ fn main() {
             (
                 weapon::fire_tracer,
                 weapon::reload,
+                weapon::switch_weapons,
                 camera::manage_cursor,
                 debug_hud::update_debug_hud,
             ),

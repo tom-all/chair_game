@@ -52,7 +52,7 @@ pub fn update_debug_hud(
         .and_then(|d| d.average())
         .unwrap_or(0.0);
     text.0 = format!(
-        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nspeed: {:6.1}\nmouse: {:+9.0} , {:+9.0}\nweapon: {} {}/{} (R reload)",
+        "{:6.0} fps\nyaw: {:7.1}   pitch: {:7.1}\nspeed: {:6.1}\nmouse: {:+9.0} , {:+9.0}\nweapon: {} {}/{} (R reload, 1/2 switch)",
         fps,
         input.yaw.to_degrees(),
         input.pitch.to_degrees(),
