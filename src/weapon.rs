@@ -73,7 +73,7 @@ pub const SMG: WeaponDef = WeaponDef {
     //the front of the cone in the file, (0.2733, -0.1166, -0.2039), shifted
     //by the offset above
     muzzle: Vec3::new(0.1133, -0.0266, -0.2039),
-    fire_sound: None, // no sound files yet
+    fire_sound: Some("sounds/wp1.wav"),
     damage: 25.0,
     semi_auto: false,
 };
@@ -93,7 +93,7 @@ pub const SNIPER: WeaponDef = WeaponDef {
     viewmodel_offset: Vec3::new(0.0342, -0.0011, -0.092),
     viewmodel_scale: 0.06,
     muzzle: Vec3::new(0.1133, -0.0266, -0.26),
-    fire_sound: None,
+    fire_sound: Some("sounds/wp2s.wav"),
     damage: 75.0,
     semi_auto: true,
 };
