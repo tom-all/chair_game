@@ -5,10 +5,8 @@ use bevy_fps_controller::controller::*;
 use bevy_rapier3d::prelude::*;
 
 use crate::health::Health;
-use crate::weapon::{SMG, Weapon};
+use crate::weapon::{GunViewmodel, SMG, Weapon};
 
-/// Moves the gun model from where it sits in its file into the camera's view.
-const GUN_VIEW_OFFSET: Vec3 = Vec3::new(-0.16, 0.09, 0.0);
 pub const SPAWN_POINT: Vec3 = Vec3::new(10.0, 10.0, -30.0);   //x,y,z (actually might by x,z,y)
 pub const VERTICAL_FOV_DEGREES: f32 = 59.0; // roughly 90° horizontal on 16:9
 
@@ -86,14 +84,15 @@ FpsController {
             affects_lightmapped_meshes: true,
         },
         RenderPlayer { logical_entity },
-        //the gun sits at (0.27, -0.12, -0.16) in its file, which is outside
-        //bevy's default 45 degree fov, so shift it into the lower right of the
-        //view; the model comes from the weapon the player spawns with
+        //the gun comes from the weapon the player spawns with, placed and
+        //scaled by its def; switch_weapons swaps it when the weapon changes
         children![(
+            GunViewmodel,
             WorldAssetRoot(asset_server.load(
                 GltfAssetLabel::Scene(0).from_asset(SMG.model),
             )),
-            Transform::from_translation(GUN_VIEW_OFFSET),
+            Transform::from_translation(SMG.viewmodel_offset)
+                .with_scale(Vec3::splat(SMG.viewmodel_scale)),
         )],
     ));
 }

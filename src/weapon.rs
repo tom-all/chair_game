@@ -1,4 +1,5 @@
 use bevy::{
+    ecs::relationship::Relationship,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -20,10 +21,6 @@ const TRACER_RADIUS: f32 = 0.0125 / 3.0;
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// How long an impact marker (the yellow sphere) stays visible, in seconds.
 const MARKER_LIFETIME: f32 = 3.0;
-/// The tip of the gun model in camera space: the front of the cone in
-/// models/weapon1.glb (0.2733, -0.1166, -0.2039 in the file) shifted by
-/// player::GUN_VIEW_OFFSET, so the tracer starts at the muzzle.
-const MUZZLE_OFFSET: Vec3 = Vec3::new(0.1133, -0.0266, -0.2039);
 ///How much a headshot multiplies the weapon's body damage.
 const HEADSHOT_MULTIPLIER: f32 = 2.0;
 
@@ -41,6 +38,17 @@ pub struct WeaponDef {
     pub magazine_size: u32,
     /// The viewmodel glb carried while this weapon is equipped.
     pub model: &'static str,
+    /// Where the viewmodel's root sits relative to the camera. A model is not
+    /// necessarily centred on its file's origin, so this slides it into the
+    /// lower right of the view.
+    pub viewmodel_offset: Vec3,
+    /// Uniform scale for the viewmodel: models arrive at whatever size their
+    /// file author chose, this brings them to the game's.
+    pub viewmodel_scale: f32,
+    /// Where the tracer starts, in camera space: the weapon's muzzle, at the
+    /// front of its barrel. Each model puts it somewhere different; see the
+    /// SMG and sniper defs for how the numbers were found.
+    pub muzzle: Vec3,
     /// Sound played when firing; None while the weapon has no sound file.
     pub fire_sound: Option<&'static str>,
     /// Damage per shot on the body, in health points; the headshot multiplier
@@ -58,19 +66,33 @@ pub const SMG: WeaponDef = WeaponDef {
     spread: 0.02,     // about 1.1 degrees of half-angle
     magazine_size: 30,
     model: "models/weapon1.glb",
+    //the SMG sits at (0.27, -0.12, -0.16) in its file, outside a narrow fov,
+    //so it is shifted into the lower right of the view
+    viewmodel_offset: Vec3::new(-0.16, 0.09, 0.0),
+    viewmodel_scale: 1.0,
+    //the front of the cone in the file, (0.2733, -0.1166, -0.2039), shifted
+    //by the offset above
+    muzzle: Vec3::new(0.1133, -0.0266, -0.2039),
     fire_sound: None, // no sound files yet
     damage: 25.0,
     semi_auto: false,
 };
 
 /// The sniper rifle: one shot per click, four seconds between them, and 75
-/// damage a round. It carries the SMG's model for now.
+/// damage a round.
 pub const SNIPER: WeaponDef = WeaponDef {
     name: "Sniper Rifle",
     fire_rate: 0.25, // one shot every 4 s
     spread: 0.0,     // a sniper does not scatter
     magazine_size: 5,
-    model: "models/weapon1.glb",
+    model: "models/snipe1.glb",
+    //snipe1.glb is not centred: the whole gun sits around (1.32, -0.5, -1.5)
+    //in file space, 2.56 units long, its barrel tip at (1.3185, -0.4256,
+    //-2.8). Scale 0.06 makes it about 1.8 times the SMG's length; the offset
+    //puts the scaled tip on the SMG's muzzle line, 6 cm further out front.
+    viewmodel_offset: Vec3::new(0.0342, -0.0011, -0.092),
+    viewmodel_scale: 0.06,
+    muzzle: Vec3::new(0.1133, -0.0266, -0.26),
     fire_sound: None,
     damage: 75.0,
     semi_auto: true,
@@ -100,6 +122,12 @@ impl Weapon {
         }
     }
 }
+
+/// The gun model the camera carries: a child of the camera entity holding the
+/// equipped weapon's viewmodel. `player.rs` spawns the first one; `switch_weapons`
+/// swaps it when the weapon changes.
+#[derive(Component)]
+pub struct GunViewmodel;
 
 /// A tracer line from muzzle to impact: the frames it has left to show.
 #[derive(Component)]
@@ -191,7 +219,7 @@ pub fn fire_tracer(
     //the shot comes out of the gun model's muzzle, scattered by the weapon's
     //spread, and converges on whatever the aim ray lands on
     let direction = apply_spread(*aim.direction, weapon.def.spread);
-    let origin = camera_transform.translation() + camera_transform.rotation() * MUZZLE_OFFSET;
+    let origin = camera_transform.translation() + camera_transform.rotation() * weapon.def.muzzle;
 
     //exclude the player's own collider, or every shot hits the body at range zero
     let filter = QueryFilter::new().exclude_rigid_body(player_entity);
@@ -307,12 +335,14 @@ pub fn reload(
 
 //the number keys equip the weapon in that slot, like a rack: 1 is the SMG,
 //2 the sniper rifle; a third weapon extends the key list. Switching hands out
-//a fresh magazine (the reserve is infinite anyway) and a spent cooldown. The
-//viewmodel is not swapped: every weapon carries the same model for now, so
-//there is nothing to swap yet.
+//a fresh magazine (the reserve is infinite anyway) and a spent cooldown, and
+//swaps the gun the camera carries when the new weapon has a different model.
 pub fn switch_weapons(
     keys: Res<ButtonInput<KeyCode>>,
     mut weapon: Single<&mut Weapon, With<LogicalPlayer>>,
+    viewmodel: Single<(Entity, &ChildOf), With<GunViewmodel>>,
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
 ) {
     let slot = [KeyCode::Digit1, KeyCode::Digit2]
         .into_iter()
@@ -320,9 +350,25 @@ pub fn switch_weapons(
     let Some(&def) = slot.and_then(|slot| WEAPONS.get(slot)) else {
         return;
     };
+    let old_model = weapon.def.model;
     weapon.def = def;
     weapon.ammo = def.magazine_size;
     weapon.cooldown = 0.0;
+    if def.model == old_model {
+        return;
+    }
+    //the old gun goes with the old weapon; the new one spawns under the same
+    //parent, placed and scaled by the def the way player.rs spawns it
+    let parent = viewmodel.1.get();
+    commands.entity(viewmodel.0).despawn();
+    commands.entity(parent).with_child((
+        GunViewmodel,
+        WorldAssetRoot(asset_server.load(
+            GltfAssetLabel::Scene(0).from_asset(def.model),
+        )),
+        Transform::from_translation(def.viewmodel_offset)
+            .with_scale(Vec3::splat(def.viewmodel_scale)),
+    ));
 }
 
 //despawn tracers once their lifetime runs out. The frame the shot fires in is
@@ -449,6 +495,8 @@ mod tests {
         //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
         .init_asset::<AudioSource>()
         .init_asset_loader::<AudioLoader>()
+        //the gun viewmodels are WorldAssets; the real game gets this from WorldSerializationPlugin
+        .init_asset::<WorldAsset>()
         .add_systems(
             Update,
             (
@@ -495,6 +543,19 @@ mod tests {
             RenderPlayer { logical_entity: player },
         ))
         .id();
+        //the gun the camera carries, spawned the way player.rs spawns it, so
+        //switching has something to swap
+        {
+            let handle = world
+                .resource::<AssetServer>()
+                .load(GltfAssetLabel::Scene(0).from_asset(def.model));
+            world.entity_mut(camera).with_child((
+                GunViewmodel,
+                WorldAssetRoot(handle),
+                Transform::from_translation(def.viewmodel_offset)
+                    .with_scale(Vec3::splat(def.viewmodel_scale)),
+            ));
+        }
         world.spawn((
             RigidBody::Fixed,
             Collider::cuboid(10.0, 10.0, 0.5),
@@ -576,6 +637,23 @@ mod tests {
         world.entity(entity).get::<Weapon>().unwrap().ammo
     }
 
+    //the gun the camera carries: the one entity marked GunViewmodel, under it
+    fn gun_under(world: &mut World, camera: Entity) -> Entity {
+        let guns = world
+            .query_filtered::<Entity, With<GunViewmodel>>()
+            .iter(world)
+            .inspect(|gun| {
+                assert_eq!(
+                    world.get::<ChildOf>(*gun).unwrap().get(),
+                    camera,
+                    "the gun should sit under the camera"
+                );
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(guns.len(), 1, "the camera should carry exactly one gun");
+        guns[0]
+    }
+
     fn tracers(world: &mut World) -> Vec<Entity> {
         world
             .query_filtered::<Entity, With<Tracer>>()
@@ -600,7 +678,7 @@ mod tests {
         hold(&mut app, window);
         app.update();
 
-        let mut world = app.world_mut();
+        let world = app.world_mut();
         let spawned = tracers(world);
         assert_eq!(spawned.len(), 1);
         let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
@@ -610,8 +688,8 @@ mod tests {
         //crosshair at the target. If the player weren't excluded, the ray would start
         //inside the player's collider and the tracer would collapse to zero length.
         let impact = Vec3::new(0.0, 0.0, -4.5);
-        //the camera sits at the origin, so the muzzle is MUZZLE_OFFSET in world space
-        let muzzle = MUZZLE_OFFSET;
+        //the camera sits at the origin, so the muzzle is the weapon's, in world space
+        let muzzle = SMG.muzzle;
         let dir = (impact - muzzle).normalize();
         //the cylinder spans muzzle to impact, so it sits at their midpoint
         assert!(
@@ -649,9 +727,9 @@ mod tests {
         assert_eq!(spawned.len(), 1);
         let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
         //the aim ray comes from the Transform at the origin, so the impact is on
-        //the crosshair line at the wall and the muzzle is MUZZLE_OFFSET from it
+        //the crosshair line at the wall and the muzzle is the weapon's from it
         let impact = Vec3::new(0.0, 0.0, -4.5);
-        let muzzle = MUZZLE_OFFSET;
+        let muzzle = SMG.muzzle;
         let dir = (impact - muzzle).normalize();
         assert!(
             transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
@@ -686,7 +764,7 @@ mod tests {
         hold(&mut app, window);
         app.update();
 
-        let mut world = app.world_mut();
+        let world = app.world_mut();
         let spawned = tracers(world);
         assert_eq!(spawned.len(), 1);
         let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
@@ -696,7 +774,7 @@ mod tests {
         //half that way along +X.
         const NEAR: f32 = 0.1; //viewport_to_world returns the ray from the near plane
         let rot = Quat::from_rotation_y(-std::f32::consts::PI / 2.0);
-        let muzzle = rot * MUZZLE_OFFSET;
+        let muzzle = rot * SMG.muzzle;
         let impact = Vec3::new(NEAR + MAX_TOI, 0.0, 0.0);
         assert!(
             transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
@@ -937,6 +1015,31 @@ mod tests {
     }
 
     #[test]
+    fn the_snipers_tracer_starts_at_its_muzzle() {
+        let (mut app, window, _camera, _player) = test_app_with(SNIPER);
+        warm_up(&mut app);
+        //the tracer lives a single frame: check it on the frame the shot fires
+        hold(&mut app, window);
+        app.update();
+
+        let world = app.world_mut();
+        let spawned = tracers(world);
+        assert_eq!(spawned.len(), 1);
+        let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
+        //the aim ray goes straight down -Z at y = 0, through the wall's front
+        //face at -4.5 m; the tracer runs from the sniper's muzzle — its own
+        //def's, not the SMG's — to that impact
+        let impact = Vec3::new(0.0, 0.0, -4.5);
+        let dir = (impact - SNIPER.muzzle).normalize();
+        assert!(
+            transform.translation.abs_diff_eq((SNIPER.muzzle + impact) / 2.0, 1e-2),
+            "{transform:?}"
+        );
+        let axis = transform.rotation * Vec3::Y;
+        assert!(axis.abs_diff_eq(dir, 1e-2), "{axis:?}");
+    }
+
+    #[test]
     fn an_empty_magazine_holds_fire_and_r_reloads() {
         let (mut app, window, _camera, player) = test_app();
         warm_up(&mut app);
@@ -984,6 +1087,32 @@ mod tests {
             assert_eq!(weapon.def.name, SMG.name);
             assert_eq!(weapon.ammo, SMG.magazine_size);
         }
+    }
+
+    #[test]
+    fn switching_swaps_the_gun_the_camera_carries() {
+        let (mut app, window, camera, _player) = test_app();
+        warm_up(&mut app);
+
+        press_key(&mut app, window, KeyCode::Digit2);
+        //exactly one gun left under the camera — the old one is despawned —
+        //and it carries the sniper's placement
+        let gun = gun_under(app.world_mut(), camera);
+        let transform = app.world().entity(gun).get::<Transform>().unwrap();
+        assert!(transform
+            .translation
+            .abs_diff_eq(SNIPER.viewmodel_offset, 1e-6));
+        assert!(transform
+            .scale
+            .abs_diff_eq(Vec3::splat(SNIPER.viewmodel_scale), 1e-6));
+
+        //and back: the SMG's placement again
+        press_key(&mut app, window, KeyCode::Digit1);
+        let back_gun = gun_under(app.world_mut(), camera);
+        let transform = app.world().entity(back_gun).get::<Transform>().unwrap();
+        assert!(transform
+            .translation
+            .abs_diff_eq(SMG.viewmodel_offset, 1e-6));
     }
 
     #[test]
