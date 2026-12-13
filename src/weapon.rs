@@ -16,7 +16,7 @@ const MAX_TOI: f32 = 100.0;
 /// tracer is gone by the next, whatever the frame rate.
 const TRACER_FRAMES: u32 = 1;
 /// The tracer's radius, in world units.
-const TRACER_RADIUS: f32 = 0.0125 / 18.0;
+const TRACER_RADIUS: f32 = 0.0125 / 12.0;
 /// The radius of the yellow sphere that marks where a shot lands, in world units.
 const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// How long an impact marker (the yellow sphere) stays visible, in seconds.
