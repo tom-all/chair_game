@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["serialize"] }
+bevy = { version = "0.20.1", features = ["serialize", "wav", "mp3"] }
 bevy_fps_controller = { version = "20", features = ["rapier"] }
 bevy_rapier3d = "0.37"
 lightyear = { version = "0.31", features = ["udp", "raw_connection", "input_native"] }
