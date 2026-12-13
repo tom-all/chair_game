@@ -10,7 +10,7 @@ use bevy_rapier3d::prelude::*;
 
 // ------------------------------------------------------------- tuning -----
 // Starting values; ALL of these get tuned locally at TRAVSPC (see design note).
-const SLIDE_COOLDOWN: f32 = 2.0; // s between slide initiations (wiki-verified)
+const SLIDE_COOLDOWN: f32 = 1.0; // s between slide initiations (Straftat wiki says 2; Travis tuned to 1 for faster chains)
 const SLIDE_MIN_SPEED: f32 = 12.0; // min horizontal speed to start (~75% of run 16)
 const SLIDE_START_SPEED: f32 = 15.0; // speed floor at trigger (pops small slides up)
 const SLIDE_FORCE: f32 = 32.0; // m/s² push along locked dir, decays linearly
@@ -22,6 +22,7 @@ const SLIDE_JUMP_BURST: f32 = 5.0; // +m/s along dir on slide jump
 const SLIDE_JUMP_CAP: f32 = 24.0; // horizontal cap during burst grace
 const BURST_GRACE: f32 = 0.7; // s slide overrides (friction/accel/air cap) stay up after a slide jump - covers a full jump arc (~0.67 s at gravity 38)
 const CROUCH_EASE_FRICTION: f32 = 4.0; // friction while easing into crouch speed (100 = instant snap); ~0.2 s from 16 to 7
+const CROUCH_AIR_GRAVITY_MULT: f32 = 1.3; // gravity multiplier while holding crouch airborne (Straftat's crouchGravity); 38 -> ~49
 const SLIDE_AIR_GRACE: f32 = 0.3; // s of airborne tolerance before a slide ends (crouch-drop stutter + ledge hops)
 const SLIDE_FOV_KICK: f32 = 15.0; // extra degrees of vertical FOV while sliding
 const SPRINT_FOV_KICK: f32 = 8.0; // extra degrees while actually sprinting (stacks with slide)
@@ -37,9 +38,11 @@ pub struct Slide {
     air_time: f32,
     crouch_easing: bool, // mid-deceleration from run speed into crouch speed
     dir: Vec3, // world-locked slide direction (XZ, normalized)
+    crouch_grav: bool, // gravity boosted while holding crouch airborne
     saved_friction: f32,
     saved_acceleration: f32,
     saved_max_air_speed: f32,
+    saved_gravity: f32,
 }
 
 impl Slide {
@@ -52,11 +55,13 @@ impl Slide {
             air_time: 0.0,
             crouch_easing: false,
             dir: Vec3::ZERO,
+            crouch_grav: false,
             // captured once from the real controller, so local tuning of those
             // fields in player.rs is picked up automatically
             saved_friction: controller.friction,
             saved_acceleration: controller.acceleration,
             saved_max_air_speed: controller.max_air_speed,
+            saved_gravity: controller.gravity,
         }
     }
 }
@@ -100,6 +105,21 @@ fn slide_control(
 
         let grounded = controller.ground_tick >= 1;
         let hspeed = velocity.linear.xz().length();
+
+        // Crouch air gravity (Straftat's crouchGravity): holding crouch while
+        // airborne multiplies gravity - faster falls, snappier landings,
+        // tighter slide-jump chains. Not slide-specific: own flag, own saved
+        // value, restored on landing or crouch release. Never touches the
+        // slide/grace overrides.
+        if input.crouch && !grounded {
+            if !slide.crouch_grav {
+                controller.gravity = slide.saved_gravity * CROUCH_AIR_GRAVITY_MULT;
+                slide.crouch_grav = true;
+            }
+        } else if slide.crouch_grav {
+            controller.gravity = slide.saved_gravity;
+            slide.crouch_grav = false;
+        }
 
         // burst grace: slide physics overrides (friction, acceleration, air
         // cap) stay up after a slide jump so the burst survives the jump tick
