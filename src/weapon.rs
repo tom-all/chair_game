@@ -5,13 +5,16 @@ use bevy::{
 };
 use bevy_fps_controller::controller::{LogicalPlayer, RenderPlayer};
 use bevy_rapier3d::prelude::*;
+use lightyear::prelude::{Client, Connected, MessageSender};
 use rand::random;
 
 use crate::health::Health;
-use crate::hitbox::{Headshot, Hitbox};
+use crate::hitbox::{Headshot, Hitbox, ray_hit_player};
+use crate::net::client::NetView;
+use crate::net::protocol::{PlayerEventChannel, PlayerId, ShotFired};
 
 /// How far a shot travels before giving up, in world units.
-const MAX_TOI: f32 = 100.0;
+pub const MAX_TOI: f32 = 100.0;
 /// How many frames a tracer stays visible. A shot fires in one frame and the
 /// tracer is gone by the next, whatever the frame rate.
 const TRACER_FRAMES: u32 = 1;
@@ -22,7 +25,7 @@ const IMPACT_SPHERE_RADIUS: f32 = 0.05;
 /// How long an impact marker (the yellow sphere) stays visible, in seconds.
 const MARKER_LIFETIME: f32 = 3.0;
 ///How much a headshot multiplies the weapon's body damage.
-const HEADSHOT_MULTIPLIER: f32 = 2.0;
+pub const HEADSHOT_MULTIPLIER: f32 = 2.0;
 
 /// One weapon's stats. A new weapon is a new entry in [`WEAPONS`].
 #[derive(Clone, Copy)]
@@ -169,6 +172,9 @@ pub fn fire_tracer(
     player: Single<(Entity, &mut Weapon), With<LogicalPlayer>>,
     hitboxes: Query<(&Hitbox, Option<&Headshot>)>,
     mut healths: Query<&mut Health>,
+    remote_players: Query<&Transform, With<PlayerId>>,
+    mut shot_senders: Query<&mut MessageSender<ShotFired>, (With<Client>, With<Connected>)>,
+    net_view: Option<Res<NetView>>,
     rapier_context: ReadRapierContext,
     asset_server: Res<AssetServer>,
     mut commands: Commands,
@@ -242,7 +248,41 @@ pub fn fire_tracer(
             health.damage(amount);
         }
     }
-    let toi = hit.map(|(_, toi)| toi).unwrap_or(MAX_TOI);
+    let world_toi = hit.map(|(_, toi)| toi).unwrap_or(MAX_TOI);
+
+    //in a match, the server decides what every shot hit (see net/server.rs): it
+    //gets the ray, the weapon and the moment this screen showed the other
+    //players at, rewinds them to it and deals the damage. The wall the ray
+    //stopped at here travels too: the server has no map.
+    if let Some(view_time) = net_view.as_ref().and_then(|view| view.view_time) {
+        let weapon_index = WEAPONS
+            .iter()
+            .position(|def| def.name == weapon.def.name)
+            .unwrap_or(0) as u8;
+        for mut sender in &mut shot_senders {
+            sender.send::<PlayerEventChannel>(ShotFired {
+                origin: aim.origin,
+                direction,
+                max_distance: world_toi,
+                weapon: weapon_index,
+                view_time,
+            });
+        }
+    }
+
+    //remote players carry no colliders: their pose is replicated, not simulated.
+    //The tracer still has to stop at one, so the ray is also tested against
+    //their body and head cylinders where this screen draws them — the same
+    //spot the server rewinds them to, so what stops the tracer is what the
+    //server counts as a hit
+    let remote_toi = remote_players
+        .iter()
+        .filter_map(|transform| {
+            ray_hit_player(aim.origin, direction, world_toi, transform.translation)
+        })
+        .map(|(toi, _)| toi)
+        .min_by(f32::total_cmp);
+    let toi = remote_toi.unwrap_or(world_toi);
 
     let impact: Vec3 = aim.origin + direction * toi;
     let dir = (impact - origin).normalize();
@@ -450,6 +490,7 @@ mod tests {
 
     use super::*;
     use crate::health::MAX_HEALTH;
+    use lightyear::prelude::PeerId;
 
     const SIZE: (u32, u32) = (1280, 720);
 
@@ -701,6 +742,38 @@ mod tests {
         assert!(axis.abs_diff_eq(dir, 1e-2), "{axis:?}");
     }
 
+    //remote players carry no colliders: the shot must stop at their body
+    //cylinder by hand, not pass through to the wall behind (see fire_tracer)
+    #[test]
+    fn a_shot_stops_at_a_remote_player_in_front_of_the_wall() {
+        let (mut app, window, _camera, _player) = test_app();
+        warm_up(&mut app);
+        //a remote player, as the server replicates it: identity and position,
+        //no colliders — the geometric test is what finds it
+        app.world_mut().spawn((
+            crate::net::protocol::PlayerId(PeerId::Entity(2)),
+            Transform::from_xyz(0.0, 0.0, -3.0),
+        ));
+        hold(&mut app, window);
+        app.update();
+
+        let world = app.world_mut();
+        let spawned = tracers(world);
+        assert_eq!(spawned.len(), 1);
+        let transform = world.entity(spawned[0]).get::<Transform>().unwrap();
+        //the ray enters the remote player's body cylinder (radius 0.7 about
+        //its axis, 3 m ahead) at z = -2.3, in front of the wall's -4.5
+        let impact = Vec3::new(0.0, 0.0, -2.3);
+        let muzzle = SMG.muzzle;
+        let dir = (impact - muzzle).normalize();
+        assert!(
+            transform.translation.abs_diff_eq((muzzle + impact) / 2.0, 1e-2),
+            "{transform:?}"
+        );
+        let axis = transform.rotation * Vec3::Y;
+        assert!(axis.abs_diff_eq(dir, 1e-2), "{axis:?}");
+    }
+
     //the camera's GlobalTransform lags its Transform by a frame: propagation runs
     //in PostUpdate, but fire_tracer reads the camera in Update. While the player
     //moves, the stale GlobalTransform sits a frame behind the gun the renderer
@@ -884,9 +957,9 @@ mod tests {
     #[test]
     fn a_shot_at_the_head_deals_headshot_damage() {
         let (mut app, window, _camera, _player) = test_app();
-        //sink the target so its head center (2.625 above its own center, see
+        //sink the target so its head center (1.675 above its own center, see
         //hitbox.rs) sits at the camera's height: the aim ray goes through the head
-        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -2.625, -2.5));
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -1.675, -2.5));
         warm_up(&mut app);
         click(&mut app, window);
 
@@ -911,7 +984,7 @@ mod tests {
     #[test]
     fn the_snipers_headshot_doubles_its_damage() {
         let (mut app, window, _camera, _player) = test_app_with(SNIPER);
-        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -2.625, -2.5));
+        let target = spawn_target(app.world_mut(), Vec3::new(0.0, -1.675, -2.5));
         //150 on the head is more than a full-health target holds: give it the
         //health to show the exact number
         app.world_mut()

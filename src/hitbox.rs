@@ -2,19 +2,117 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
 //character1.glb is 3.35 m tall, its origin is at its feet, and it is attached
-//0.5 m below the player's collider center (see net/client.rs), so in
-//player-local space the model spans y -0.5..2.85. The hitbox covers that:
-//body up to the neck, head for the top ~0.45 m.
-const BODY_HALF_HEIGHT: f32 = 1.45; //y -0.5..2.4
+//1.5 m below the player's collider center (see net/client.rs), so in
+//player-local space the model spans y -1.5..1.85. The hitbox covers that:
+//the body the movement collider's full height (y -1.5..1.5, so no shot can
+//slip past it onto the bare movement collider), the head the top 0.35 m
+//(above the head sphere's equator, which sits at y 1.5).
+const BODY_HALF_HEIGHT: f32 = 1.5; //y -1.5..1.5
 const BODY_RADIUS: f32 = 0.7;
-const BODY_CENTER_Y: f32 = 0.95;
-const HEAD_HALF_HEIGHT: f32 = 0.225; //y 2.4..2.85
+const BODY_CENTER_Y: f32 = 0.0;
+const HEAD_HALF_HEIGHT: f32 = 0.175; //y 1.5..1.85
 const HEAD_RADIUS: f32 = 0.4;
-const HEAD_CENTER_Y: f32 = 2.625;
+const HEAD_CENTER_Y: f32 = 1.675;
 //The cylinders sit on the player's axis, not the model's center (which is
 //0.3 m back): the body radius must stay outside the movement collider's
 //radius (0.5, see player.rs) from every angle, or a shot hits the invisible
 //movement collider first and deals no damage.
+
+/// The body and head cylinders as (center y, half-height, radius, headshot),
+/// offsets from a player's position: their collider center. The local hitbox
+/// colliders are built from these, and remote players — which carry no
+/// colliders at all — are tested against them by hand (see ray_hit_player).
+fn player_cylinders() -> [(f32, f32, f32, bool); 2] {
+    [
+        (BODY_CENTER_Y, BODY_HALF_HEIGHT, BODY_RADIUS, false),
+        (HEAD_CENTER_Y, HEAD_HALF_HEIGHT, HEAD_RADIUS, true),
+    ]
+}
+
+/// Tests a shot ray against the player standing at `center` (their collider
+/// center, as replicated): the nearest body-or-head hit along the ray, as
+/// (distance, headshot), or None. Remote players carry no colliders — their
+/// state is replicated, not simulated — so this geometric test is how shots
+/// find them (see weapon.rs).
+pub fn ray_hit_player(
+    origin: Vec3,
+    direction: Vec3,
+    max_toi: f32,
+    center: Vec3,
+) -> Option<(f32, bool)> {
+    player_cylinders()
+        .into_iter()
+        .filter_map(|(center_y, half_height, radius, head)| {
+            ray_cylinder_hit(
+                origin,
+                direction,
+                max_toi,
+                center + Vec3::Y * center_y,
+                radius,
+                half_height,
+            )
+            .map(|toi| (toi, head))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The distance along `origin + t * direction` where the ray first enters the
+/// vertical cylinder at `center`, or None. The ray is inside the cylinder
+/// where its xz distance from the axis is within `radius` and its height is
+/// within `half_height` of `center.y`; the hit is where those two spans of t
+/// overlap, clipped to the ray's own span [0, max_toi].
+fn ray_cylinder_hit(
+    origin: Vec3,
+    direction: Vec3,
+    max_toi: f32,
+    center: Vec3,
+    radius: f32,
+    half_height: f32,
+) -> Option<f32> {
+    //the span of t where the ray is within the cylinder's radius (the xz plane)
+    let oc_x = origin.x - center.x;
+    let oc_z = origin.z - center.z;
+    let a = direction.x * direction.x + direction.z * direction.z;
+    let b = 2.0 * (oc_x * direction.x + oc_z * direction.z);
+    let c = oc_x * oc_x + oc_z * oc_z - radius * radius;
+    let (radius_lo, radius_hi) = if a < f32::EPSILON {
+        //a vertical ray: within the radius its whole length, or never
+        if c <= 0.0 {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else {
+            return None;
+        }
+    } else {
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant < 0.0 {
+            return None;
+        }
+        let root = discriminant.sqrt();
+        let (t1, t2) = ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a));
+        (t1.min(t2), t1.max(t2))
+    };
+    //the span of t where the ray is within the cylinder's height
+    let (height_lo, height_hi) = if direction.y.abs() < f32::EPSILON {
+        //a horizontal ray: at one height its whole length
+        if (origin.y - center.y).abs() <= half_height {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else {
+            return None;
+        }
+    } else {
+        let t1 = (center.y - half_height - origin.y) / direction.y;
+        let t2 = (center.y + half_height - origin.y) / direction.y;
+        (t1.min(t2), t1.max(t2))
+    };
+    //the shot lands where the two spans overlap, if at all
+    let lo = radius_lo.max(height_lo).max(0.0);
+    let hi = radius_hi.min(height_hi).min(max_toi);
+    if lo <= hi {
+        Some(lo)
+    } else {
+        None
+    }
+}
 
 ///Marks a hitbox collider and stores the entity it belongs to, so a shot that
 ///hits the collider knows who to damage.
@@ -201,5 +299,67 @@ mod tests {
             app.world().get::<Hitbox>(hit).is_none(),
             "the wall should be hit, not the player"
         );
+    }
+
+    //the geometric test remote players are shot with (see ray_hit_player):
+    //no physics, just the same cylinders the local hitboxes are built from
+
+    #[test]
+    fn a_ray_at_body_height_hits_the_body() {
+        //the body cylinder's surface is 0.7 m from the player's axis
+        let hit = ray_hit_player(
+            Vec3::new(5.0, BODY_CENTER_Y, 0.0),
+            -Vec3::X,
+            100.0,
+            Vec3::ZERO,
+        )
+        .expect("the ray should hit the body");
+        assert!((hit.0 - (5.0 - BODY_RADIUS)).abs() < 1e-4, "got {}", hit.0);
+        assert!(!hit.1, "the body is not a headshot");
+    }
+
+    #[test]
+    fn a_ray_at_head_height_is_a_headshot() {
+        let hit = ray_hit_player(
+            Vec3::new(5.0, HEAD_CENTER_Y, 0.0),
+            -Vec3::X,
+            100.0,
+            Vec3::ZERO,
+        )
+        .expect("the ray should hit the head");
+        assert!((hit.0 - (5.0 - HEAD_RADIUS)).abs() < 1e-4, "got {}", hit.0);
+        assert!(hit.1, "the head is a headshot");
+    }
+
+    #[test]
+    fn a_ray_over_or_under_the_player_misses() {
+        //above the head sphere's top, below the feet
+        assert!(ray_hit_player(Vec3::new(5.0, 5.0, 0.0), -Vec3::X, 100.0, Vec3::ZERO).is_none());
+        assert!(ray_hit_player(Vec3::new(5.0, -3.0, 0.0), -Vec3::X, 100.0, Vec3::ZERO).is_none());
+    }
+
+    #[test]
+    fn a_ray_pointing_away_misses() {
+        //behind the player and moving further away: both cylinder roots are
+        //negative, so the overlap with the ray's own span is empty
+        assert!(
+            ray_hit_player(Vec3::new(-5.0, BODY_CENTER_Y, 0.0), -Vec3::X, 100.0, Vec3::ZERO)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_hit_beyond_max_toi_misses() {
+        //the body's surface is 4.3 m away; the shot gives up after 1 m
+        assert!(ray_hit_player(Vec3::new(5.0, BODY_CENTER_Y, 0.0), -Vec3::X, 1.0, Vec3::ZERO).is_none());
+    }
+
+    #[test]
+    fn a_shot_from_inside_the_hitbox_lands_at_zero() {
+        //point-blank: the muzzle is inside the body cylinder, so the hit is
+        //where the ray starts
+        let hit = ray_hit_player(Vec3::new(0.3, BODY_CENTER_Y, 0.0), -Vec3::X, 100.0, Vec3::ZERO)
+            .expect("the ray should hit the body");
+        assert_eq!(hit.0, 0.0);
     }
 }

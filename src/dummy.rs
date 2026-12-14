@@ -12,8 +12,8 @@ use crate::player::SPAWN_POINT;
 /// The character model, the same file a remote player is shown (see net/client.rs).
 const DUMMY_MODEL: &str = "models/character1.glb";
 /// The model's origin is at its feet, but the dummy's position is its collider
-/// center, so drop it by the collider's half-height (see net/client.rs).
-const MODEL_Y_OFFSET: f32 = -0.5;
+/// center, so drop it by the collider's half-height (1.5, see net/client.rs).
+const MODEL_Y_OFFSET: f32 = -1.5;
 /// Where the dummy stands relative to the player's spawn: one metre along +x.
 const FROM_SPAWN: Vec3 = Vec3::X;
 /// How long a dead dummy stays gone before a fresh one spawns.
