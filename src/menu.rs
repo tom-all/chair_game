@@ -5,6 +5,8 @@
 //! link entity from that resource, so joining needs no plugin changes.
 
 use std::net::SocketAddr;
+use bevy::picking::hover::Hovered;
+use bevy::ui::Pressed;
 
 use bevy::{
     color::palettes::tailwind::SLATE_300,
@@ -21,6 +23,7 @@ use bevy_fps_controller::controller::FpsController;
 
 use crate::net::{NetModeChoice, DEFAULT_SERVER_ADDR};
 use crate::pausemenu::GameState;
+use crate::menu_music::{spawn_music_button, MusicIcons, MusicSettings};
 
 #[derive(Component)]
 struct MenuRoot;
@@ -38,6 +41,7 @@ impl Plugin for MenuPlugin {
         app.add_systems(OnEnter(GameState::Menu), (enter_menu, spawn_menu))
             .add_systems(OnExit(GameState::Menu), despawn_menu)
             .add_systems(OnEnter(GameState::Playing), exit_menu)
+            .add_systems(Update, button_feedback)
             .add_systems(Update, submit_join.run_if(in_state(GameState::Menu)));
     }
 }
@@ -69,7 +73,10 @@ fn exit_menu(
     }
 }
 
-fn spawn_menu(mut commands: Commands) {
+fn spawn_menu(mut commands: Commands, asset_server: Res<AssetServer>, music: Res<MusicSettings>, icons: Res<MusicIcons>) {
+    let background: Handle<Image> = asset_server.load("ui/menu_background.png");
+    let button1: Handle<Image> = asset_server.load("ui/play_solo.png");
+    let button2: Handle<Image> = asset_server.load("ui/join.png");
     // Address field, pre-filled with the default server address.
     let mut editable = EditableText::new(DEFAULT_SERVER_ADDR);
     editable.allow_newlines = false;
@@ -101,50 +108,41 @@ fn spawn_menu(mut commands: Commands) {
         .id();
     commands.entity(input_container).add_children(&[input]);
 
-    let title = commands
-        .spawn((
-            Text::new("Chair Game"),
-            TextFont {
-                font_size: FontSize::Px(48.0),
-                ..default()
-            },
-            TextColor(Color::srgb(0.95, 0.95, 0.95)),
-        ))
-        .id();
+    // let title = commands
+    //     .spawn((
+    //         Text::new("Chair Game"),
+    //         TextFont {
+    //             font_size: FontSize::Px(48.0),
+    //             ..default()
+    //         },
+    //         TextColor(Color::srgb(0.95, 0.95, 0.95)),
+    //     ))
+    //     .id();
 
-    let subtitle = commands
-        .spawn((
-            Text::new("Play solo or join a friend's server"),
-            TextFont {
-                font_size: FontSize::Px(20.0),
-                ..default()
-            },
-            TextColor(Color::srgb(0.7, 0.7, 0.7)),
-        ))
-        .id();
+    // let subtitle = commands
+    //     .spawn((
+    //         Text::new("Play solo or join a friend's server"),
+    //         TextFont {
+    //             font_size: FontSize::Px(20.0),
+    //             ..default()
+    //         },
+    //         TextColor(Color::srgb(0.7, 0.7, 0.7)),
+    //     ))
+    //     .id();
 
     let play_solo = commands
         .spawn((
             Button,
+            Hovered::default(),
+            ImageNode {
+                image: button1,
+                ..default()
+            },
             Node {
                 width: px(240),
                 height: px(60),
-                border: px(2).all(),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::MAX,
                 ..default()
             },
-            BorderColor::all(Color::BLACK),
-            BackgroundColor(Color::srgb(0.15, 0.15, 0.15)),
-            children![(
-                Text::new("Play solo"),
-                TextFont {
-                    font_size: FontSize::Px(26.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.9, 0.9, 0.9)),
-            )],
             observe(
                 |_activate: On<Activate>,
                  mut choice: ResMut<NetModeChoice>,
@@ -159,25 +157,16 @@ fn spawn_menu(mut commands: Commands) {
     let join = commands
         .spawn((
             Button,
+            Hovered::default(),
+            ImageNode {
+                image: button2,
+                ..default()
+            },
             Node {
                 width: px(240),
                 height: px(60),
-                border: px(2).all(),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::MAX,
                 ..default()
             },
-            BorderColor::all(Color::BLACK),
-            BackgroundColor(Color::srgb(0.15, 0.15, 0.15)),
-            children![(
-                Text::new("Join"),
-                TextFont {
-                    font_size: FontSize::Px(26.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.9, 0.9, 0.9)),
-            )],
             observe(
                 |_activate: On<Activate>,
                  mut choice: ResMut<NetModeChoice>,
@@ -226,8 +215,8 @@ fn spawn_menu(mut commands: Commands) {
         })
         .id();
     commands.entity(panel).add_children(&[
-        title,
-        subtitle,
+        // title,
+        // subtitle,
         play_solo,
         join,
         input_container,
@@ -244,10 +233,14 @@ fn spawn_menu(mut commands: Commands) {
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+            ImageNode {
+                image: background,
+                ..default()
+            },
         ))
         .id();
-    commands.entity(root).add_children(&[panel]);
+    let music_button = spawn_music_button(&mut commands, &icons, music.muted);
+    commands.entity(root).add_children(&[panel, music_button]);
 }
 
 fn despawn_menu(mut commands: Commands, roots: Query<Entity, With<MenuRoot>>) {
@@ -284,6 +277,23 @@ fn submit_join(
             for mut line in &mut error_lines {
                 line.0 = "Invalid address — expected host:port".to_string();
             }
+        }
+    }
+}
+
+fn button_feedback(
+    mut buttons: Query<(Option<&Pressed>, &Hovered, &mut ImageNode), With<Button>>,
+) {
+    for (pressed, hovered, mut image) in &mut buttons {
+        let tint = if pressed.is_some() {
+            Color::srgb(0.6, 0.6, 0.6)
+        } else if hovered.get() {
+            Color::WHITE
+        } else {
+            Color::srgb(0.85, 0.85, 0.85)
+        };
+        if image.color != tint {
+            image.color = tint;
         }
     }
 }

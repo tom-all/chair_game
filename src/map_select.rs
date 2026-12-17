@@ -15,7 +15,8 @@ impl Plugin for MapSelectPlugin {
     }
 }
 
-fn spawn_map_select(mut commands: Commands) {
+fn spawn_map_select(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let background: Handle<Image> = asset_server.load("ui/whichmap.png");
     // UI needs a camera, and the main menu's camera was removed when it closed
     commands.spawn((Camera2d, DespawnOnExit(GameState::MapSelect)));
 
@@ -31,16 +32,19 @@ fn spawn_map_select(mut commands: Commands) {
                 row_gap: px(16),
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.05, 0.05, 0.07)),
+            ImageNode {
+                image: background,
+                ..default()
+            },
         ))
         .with_children(|parent| {
-            parent.spawn((
-                Text::new("Select a map"),
-                TextFont {
-                    font_size: FontSize::Px(48.0),
-                    ..default()
-                },
-            ));
+            // parent.spawn((
+            //     Text::new("Select a map"),
+            //     TextFont {
+            //         font_size: FontSize::Px(48.0),
+            //         ..default()
+            //     },
+            // ));
 
             // One button per entry in MAPS
             for (index, map) in MAPS.iter().enumerate() {

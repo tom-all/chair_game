@@ -13,6 +13,7 @@ mod crosshair;
 mod pausemenu;
 mod loading;
 mod map_select;
+mod menu_music;
 
 use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
@@ -108,6 +109,7 @@ fn main() {
     if show_menu {
         app.add_plugins(menu::MenuPlugin)
             .add_plugins(map_select::MapSelectPlugin)
+            .add_plugins(menu_music::MenuMusicPlugin)
             .add_systems(Startup, preload_assets)
             .add_systems(OnEnter(pausemenu::GameState::Menu), spawn_menu_camera)
             //build the map once, when loading finishes
