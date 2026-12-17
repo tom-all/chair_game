@@ -11,9 +11,13 @@ mod weapon;
 mod world;
 mod crosshair;
 mod pausemenu;
+mod loading;
+mod map_select;
 
+use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+use bevy::gltf::Gltf;
 use bevy_fps_controller::controller::*;
 use bevy_rapier3d::prelude::*;
 
@@ -52,13 +56,9 @@ fn main() {
         .add_plugins(FpsControllerPlugin)
         .add_plugins(slide::SlidePlugin)
         .add_plugins(net::client::NetClientPlugin)
-        .add_systems(Startup, setup)
+        .add_plugins(loading::LoadingPlugin)
         // The player is spawned in Startup, which runs after the OnEnter(Menu)
         // schedule, so the controllers are disabled here rather than in enter_menu.
-        .add_systems(
-            Startup,
-            menu::disable_controllers.run_if(in_state(pausemenu::GameState::Menu)).after(setup),
-        )
         .add_systems(
             Update,
             //fire_tracer first: it reads the lock state of this frame, so the click
@@ -69,7 +69,8 @@ fn main() {
                 weapon::switch_weapons,
                 camera::manage_cursor,
                 debug_hud::update_debug_hud,
-            ),
+            )
+                .run_if(in_state(pausemenu::GameState::Playing)),
         )
         .add_systems(
             Update,
@@ -80,7 +81,8 @@ fn main() {
                 health::respawn_dead_players,
                 health::update_health_hud,
             )
-                .chain(),
+                .chain()
+                .run_if(in_state(pausemenu::GameState::Playing)),
         )
         .add_systems(
             Update,
@@ -88,33 +90,79 @@ fn main() {
                 weapon::expire_tracers,
                 weapon::spawn_impact_markers,
                 weapon::expire_impact_marks,
-            ),
+            )
+			.run_if(in_state(pausemenu::GameState::Playing)),
         )
         .init_resource::<dummy::DummySpawner>()
         .add_systems(
             Update,
             //after fire_tracer: a shot that kills the dummy makes it vanish on
             //the same frame the damage lands
-            dummy::update_test_dummy.after(weapon::fire_tracer),
+            dummy::update_test_dummy
+			.after(weapon::fire_tracer)
+			.run_if(in_state(pausemenu::GameState::Playing)),
         )
-        .add_plugins(crosshair::CrosshairPlugin)
         //character still moves and can shoot while paused, not a big deal rn but the whole click to lock cursor thing will have to go when we want to fix it
         .add_plugins(pausemenu::PauseMenuPlugin);
     //Client mode adds the networking client on top of the usual game.
     if show_menu {
-        app.add_plugins(menu::MenuPlugin);
+        app.add_plugins(menu::MenuPlugin)
+            .add_plugins(map_select::MapSelectPlugin)
+            .add_systems(Startup, preload_assets)
+            .add_systems(OnEnter(pausemenu::GameState::Menu), spawn_menu_camera)
+            //build the map once, when loading finishes
+            .add_systems(
+                OnTransition {
+                    exited: pausemenu::GameState::Loading, // CHANGED from Menu
+                    entered: pausemenu::GameState::Playing,
+                },
+                setup,
+            );      
+    } else {
+        //launched with a CLI mode: skip the menu and build the world immediately
+        app.add_systems(Startup, setup);
     }
     app.insert_resource(choice)
         .insert_state(initial_state);
-    app
-        .run();
+    app.run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
-    player::spawn_player(&mut commands, &asset_server);
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    selected: Res<loading::SelectedMap>, // NEW
+) {
+    player::spawn_player(&mut commands, &asset_server, selected.spawn_points()[0]);
     //the test dummy stands a metre from the player's spawn (see dummy.rs)
-    dummy::spawn_test_dummy(&mut commands, &asset_server);
-    world::spawn_world(&mut commands, asset_server);
+    dummy::spawn_test_dummy(&mut commands, &asset_server, selected.spawn_points()[0]);
+    world::spawn_world(
+        &mut commands,
+        asset_server,
+        loading::MAPS[selected.0].scene_path, // CHANGED: path comes from the map list
+    );
     debug_hud::spawn_debug_hud(&mut commands);
     health::spawn_health_hud(&mut commands);
+    crosshair::spawn_crosshair(&mut commands); // NEW (see crosshair.rs change)
+}
+
+fn spawn_menu_camera(mut commands: Commands) {
+    commands.spawn((Camera2d, DespawnOnExit(pausemenu::GameState::Menu)));
+}
+
+///files every game needs, loaded while the player reads the menu.
+///maps load per selection from loading.rs
+#[derive(Resource)]
+struct Preloaded(#[allow(dead_code)] Vec<UntypedHandle>);
+
+fn preload_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let paths = [
+        "models/weapon1.glb",
+        "models/snipe1.glb",
+        "models/character1.glb",
+    ];
+    let handles = paths
+        .into_iter()
+        .map(|path| asset_server.load::<Gltf>(path).untyped())
+        .collect();
+    commands.insert_resource(Preloaded(handles));
 }

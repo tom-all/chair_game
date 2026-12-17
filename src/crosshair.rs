@@ -1,14 +1,7 @@
 use bevy::prelude::*;
 
-pub struct CrosshairPlugin;
-
-impl Plugin for CrosshairPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_crosshair);
-    }
-}
-
-fn spawn_crosshair(mut commands: Commands) {
+//called once from setup in main.rs when the game world is built
+pub fn spawn_crosshair(commands: &mut Commands) {
     let color = Color::srgba(1.0, 1.0, 1.0, 0.85);
 
     commands.spawn((

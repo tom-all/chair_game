@@ -36,7 +36,8 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(GameState::Menu), (enter_menu, spawn_menu))
-            .add_systems(OnExit(GameState::Menu), (exit_menu, despawn_menu))
+            .add_systems(OnExit(GameState::Menu), despawn_menu)
+            .add_systems(OnEnter(GameState::Playing), exit_menu)
             .add_systems(Update, submit_join.run_if(in_state(GameState::Menu)));
     }
 }
@@ -48,11 +49,14 @@ fn enter_menu(mut cursor: Single<&mut CursorOptions>) {
 
 /// Disable the controllers now that the player exists (the menu is open). Added in
 /// main.rs after `setup`, so it runs once the player is spawned.
-pub fn disable_controllers(mut controllers: Query<&mut FpsController>) {
-    for mut controller in &mut controllers {
-        controller.enable_input = false;
-    }
-}
+
+//potentially obsolete for now
+
+// pub fn disable_controllers(mut controllers: Query<&mut FpsController>) {
+//     for mut controller in &mut controllers {
+//         controller.enable_input = false;
+//     }
+// }
 
 fn exit_menu(
     mut cursor: Single<&mut CursorOptions>,
@@ -146,7 +150,7 @@ fn spawn_menu(mut commands: Commands) {
                  mut choice: ResMut<NetModeChoice>,
                  mut next_state: ResMut<NextState<GameState>>| {
                     *choice = NetModeChoice::Standalone;
-                    next_state.set(GameState::Playing);
+                    next_state.set(GameState::MapSelect);
                 },
             ),
         ))
@@ -187,7 +191,7 @@ fn spawn_menu(mut commands: Commands) {
                     match text.trim().parse::<SocketAddr>() {
                         Ok(addr) => {
                             *choice = NetModeChoice::Client(addr);
-                            next_state.set(GameState::Playing);
+                            next_state.set(GameState::Loading);
                         }
                         Err(_) => {
                             for mut line in &mut error_lines {
@@ -274,7 +278,7 @@ fn submit_join(
     match text.trim().parse::<SocketAddr>() {
         Ok(addr) => {
             *choice = NetModeChoice::Client(addr);
-            next_state.set(GameState::Playing);
+            next_state.set(GameState::Loading);
         }
         Err(_) => {
             for mut line in &mut error_lines {

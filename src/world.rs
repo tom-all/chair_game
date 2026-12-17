@@ -4,10 +4,14 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
 //blender map :)
-pub fn spawn_world(commands: &mut Commands, asset_server: Res<AssetServer>) {
+pub fn spawn_world(
+    commands: &mut Commands,
+    asset_server: Res<AssetServer>,
+    map_path: &'static str,
+) {
     commands.spawn((
         WorldAssetRoot(asset_server.load(
-            GltfAssetLabel::Scene(0).from_asset("maps/map1.glb"),
+            GltfAssetLabel::Scene(0).from_asset(map_path),
         )),
         AsyncSceneCollider::default(),
     ));

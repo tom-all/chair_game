@@ -24,6 +24,8 @@ pub enum GameState {
     Paused,
     /// Startup menu: play solo or join a friend's server.
     Menu,
+    MapSelect,
+    Loading,
 }
 
 #[derive(Resource)]
@@ -51,7 +53,6 @@ struct DummyInput;
 
 #[derive(Component)]
 struct DummyValueLabel;
-
 pub struct PauseMenuPlugin;
 
 impl Plugin for PauseMenuPlugin {
@@ -81,14 +82,13 @@ fn toggle_pause(
     mut next_state: ResMut<NextState<GameState>>,
 ) {
     // Escape does nothing in the menu: the menu owns the cursor and the buttons.
-    if *state.get() == GameState::Menu {
+    if matches!(state.get(), GameState::Menu | GameState::MapSelect |GameState::Loading) {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
         next_state.set(match state.get() {
             GameState::Playing => GameState::Paused,
-            GameState::Paused => GameState::Playing,
-            GameState::Menu => GameState::Menu,
+            _ => GameState::Playing,
         });
     }
 }
