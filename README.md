@@ -1,6 +1,6 @@
 # Chair Game
 
-Our very own FPS game. Will be an arena shooter with quick fast paced gameplay. Built by the Skeenaboys.
+FPS game. Arena shooter.
 
 ## How to download and run the game
 
