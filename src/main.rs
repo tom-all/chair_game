@@ -104,7 +104,10 @@ fn main() {
 			.run_if(in_state(pausemenu::GameState::Playing)),
         )
         //character still moves and can shoot while paused, not a big deal rn but the whole click to lock cursor thing will have to go when we want to fix it
-        .add_plugins(pausemenu::PauseMenuPlugin);
+        .add_plugins(pausemenu::PauseMenuPlugin)
+        //runs in every state (no run_if) so the focus tracking stays current even
+        //while paused; the system itself only acts during Playing
+        .add_systems(Update, camera::sync_cursor_on_focus_loss);
     //Client mode adds the networking client on top of the usual game.
     if show_menu {
         app.add_plugins(menu::MenuPlugin)

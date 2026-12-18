@@ -54,6 +54,9 @@ pub fn spawn_test_dummy(
         .spawn((
             Name::new("test dummy"),
             TestDummy,
+            //so the model child's visibility inherits from this entity instead of
+            //triggering warning B0004 (the remote players do the same, net/client.rs)
+            Visibility::default(),
             Health::full(),
             RigidBody::Dynamic,
             Collider::cylinder(1.5, 0.5),
