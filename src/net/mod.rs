@@ -194,6 +194,7 @@ mod integration_tests {
     use super::*;
     use crate::health::{Health, MAX_HEALTH};
     use crate::net::protocol::{NetPose, PlayerEventChannel, PlayerId, ShotFired};
+    use crate::sound::SoundCue;
     use bevy::{asset::AssetPlugin, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
     use bevy_fps_controller::controller::{FpsController, LogicalPlayer};
     use lightyear::prelude::{Client, MessageSender};
@@ -214,6 +215,8 @@ mod integration_tests {
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_asset::<WorldAsset>()
+            //the real game gets this from AudioPlugin
+            .init_asset::<AudioSource>()
             .add_plugins(client::NetClientPlugin)
             .insert_resource(NetModeChoice::Client(addr))
             .insert_resource(TimeUpdateStrategy::ManualDuration(TICK))
@@ -527,5 +530,63 @@ mod integration_tests {
         }
         game.run(60);
         assert_eq!(local_health(&mut game.b), MAX_HEALTH - 25.0);
+    }
+
+    /// The sounds a client is playing right now: the clip, and where it comes from.
+    /// The client plays what the server relays the frame it arrives, so this is the
+    /// whole path — server, wire, emitter — in one look.
+    fn playing_sounds(app: &mut App) -> Vec<(Handle<AudioSource>, Vec3)> {
+        let world = app.world_mut();
+        world
+            .query::<(&AudioPlayer<AudioSource>, Option<&Transform>)>()
+            .iter(world)
+            .map(|(player, transform)| {
+                (
+                    player.0.clone(),
+                    transform.map(|t| t.translation).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// A shot is heard by everyone but the player who fired it: their own clip played
+    /// at their ear the frame they pulled the trigger, and the server does not send it
+    /// back. What everyone else hears comes from where the server saw the shooter stand.
+    #[test]
+    fn a_shot_is_heard_by_everyone_but_the_shooter() {
+        let mut game = Match::new(POS_A, POS_B);
+        game.a_fires(SMG, POS_A, Vec3::X);
+        game.run(60);
+
+        // B's client heard the shot, and put the SMG's clip where A stands
+        let heard = playing_sounds(&mut game.b);
+        assert_eq!(heard.len(), 1, "B should hear the shot once: {heard:?}");
+        assert!(
+            heard[0].1.distance(POS_A) < 0.1,
+            "B should hear it from where A stands: {heard:?}"
+        );
+        let library = game.b.world().resource::<crate::sound::Sound>();
+        assert_eq!(
+            heard[0].0.id(),
+            library.handle(SoundCue::SmgFire).id(),
+            "B should hear the SMG, not the sniper"
+        );
+        // A played its own shot locally, so the server left it out
+        assert!(
+            playing_sounds(&mut game.a).is_empty(),
+            "A should not hear itself"
+        );
+    }
+
+    /// A shot that misses still makes noise: the sound travels with the shot, not with
+    /// the hit.
+    #[test]
+    fn a_shot_that_misses_is_still_heard() {
+        let mut game = Match::new(POS_A, POS_B);
+        game.a_fires(SNIPER, POS_A, -Vec3::X);
+        game.run(60);
+
+        assert_eq!(playing_sounds(&mut game.b).len(), 1, "B should still hear it");
+        assert_eq!(local_health(&mut game.b), MAX_HEALTH);
     }
 }

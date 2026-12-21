@@ -12,6 +12,7 @@ use crate::health::Health;
 use crate::hitbox::{Headshot, Hitbox, ray_hit_player};
 use crate::net::client::NetView;
 use crate::net::protocol::{PlayerEventChannel, PlayerId, ShotFired};
+use crate::sound::{self, SoundCue};
 
 /// How far a shot travels before giving up, in world units.
 pub const MAX_TOI: f32 = 100.0;
@@ -52,8 +53,9 @@ pub struct WeaponDef {
     /// front of its barrel. Each model puts it somewhere different; see the
     /// SMG and sniper defs for how the numbers were found.
     pub muzzle: Vec3,
-    /// Sound played when firing; None while the weapon has no sound file.
-    pub fire_sound: Option<&'static str>,
+    /// The clip fired with this weapon, from the sound table; None while the weapon
+    /// is silent.
+    pub fire_cue: Option<SoundCue>,
     /// Damage per shot on the body, in health points; the headshot multiplier
     /// applies on top.
     pub damage: f32,
@@ -76,7 +78,7 @@ pub const SMG: WeaponDef = WeaponDef {
     //the front of the cone in the file, (0.2733, -0.1166, -0.2039), shifted
     //by the offset above
     muzzle: Vec3::new(0.1133, -0.0266, -0.2039),
-    fire_sound: Some("sounds/wp1.wav"),
+    fire_cue: Some(SoundCue::SmgFire),
     damage: 25.0,
     semi_auto: false,
 };
@@ -96,7 +98,7 @@ pub const SNIPER: WeaponDef = WeaponDef {
     viewmodel_offset: Vec3::new(0.0342, -0.0011, -0.092),
     viewmodel_scale: 0.06,
     muzzle: Vec3::new(0.1133, -0.0266, -0.26),
-    fire_sound: Some("sounds/wp2s.wav"),
+    fire_cue: Some(SoundCue::SniperFire),
     damage: 75.0,
     semi_auto: true,
 };
@@ -176,7 +178,9 @@ pub fn fire_tracer(
     mut shot_senders: Query<&mut MessageSender<ShotFired>, (With<Client>, With<Connected>)>,
     net_view: Option<Res<NetView>>,
     rapier_context: ReadRapierContext,
-    asset_server: Res<AssetServer>,
+    //the clips, the player's volume and the rate limit, in one resource; the real
+    //game gets it from sound::SoundPlugin
+    mut sounds: ResMut<sound::Sound>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -220,7 +224,16 @@ pub fn fire_tracer(
     //the shot is committed: spend a round, start the cooldown, play the sound
     weapon.ammo -= 1;
     weapon.cooldown = 1.0 / weapon.def.fire_rate;
-    play_fire_sound(&mut commands, &asset_server, &weapon.def);
+    //Your own shot, at your ear, this frame — never waited for, and never relayed
+    //back to you: the server leaves your own link out (see net/server.rs).
+    if let Some(cue) = weapon.def.fire_cue {
+        sounds.play_here(
+            &mut commands,
+            time.elapsed_secs() as f64,
+            cue,
+            sound::SoundSource::LOCAL,
+        );
+    }
 
     //the shot comes out of the gun model's muzzle, scattered by the weapon's
     //spread, and converges on whatever the aim ray lands on
@@ -346,18 +359,6 @@ fn perpendicular_to(direction: Vec3) -> (Vec3, Vec3) {
     let right = direction.cross(axis).normalize();
     let up = direction.cross(right);
     (right, up)
-}
-
-/// Play the weapon's fire sound; a weapon with no sound file is silent. The
-/// entity despawns itself once the clip ends.
-fn play_fire_sound(commands: &mut Commands, asset_server: &AssetServer, def: &WeaponDef) {
-    let Some(path) = def.fire_sound else {
-        return;
-    };
-    commands.spawn((
-        AudioPlayer::<AudioSource>(asset_server.load(path)),
-        PlaybackSettings::DESPAWN,
-    ));
 }
 
 //R refills the magazine; the reserve is infinite
@@ -536,6 +537,9 @@ mod tests {
         //the fire-sound test loads an AudioSource; the real game gets this from AudioPlugin
         .init_asset::<AudioSource>()
         .init_asset_loader::<AudioLoader>()
+        //fire_tracer plays through the sound table; the real game gets this from
+        //sound::SoundPlugin
+        .init_resource::<crate::sound::Sound>()
         //the gun viewmodels are WorldAssets; the real game gets this from WorldSerializationPlugin
         .init_asset::<WorldAsset>()
         .add_systems(
@@ -1223,11 +1227,11 @@ mod tests {
     }
 
     #[test]
-    fn a_weapon_with_a_fire_sound_spawns_a_player_for_it() {
-        //any existing file will do: the loader only reads bytes, and the test
-        //app has no audio sink that would decode them
+    fn a_weapon_with_a_fire_cue_spawns_a_player_for_it() {
+        //the real SMG's cue: the test app has no audio sink, so nothing decodes it,
+        //and the clip is only ever started when the asset is ready
         let (mut app, window, _camera, _player) = test_app_with(WeaponDef {
-            fire_sound: Some("models/weapon1.glb"),
+            fire_cue: Some(SoundCue::SmgFire),
             ..precise_def()
         });
         warm_up(&mut app);

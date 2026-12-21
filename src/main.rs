@@ -7,6 +7,7 @@ mod net;
 mod menu;
 mod player;
 mod slide;
+mod sound;
 mod weapon;
 mod world;
 mod crosshair;
@@ -56,6 +57,8 @@ fn main() {
         .add_plugins(RapierPhysicsPlugin::<()>::default().in_fixed_schedule())
         .add_plugins(FpsControllerPlugin)
         .add_plugins(slide::SlidePlugin)
+        //the sound table's clips start loading here, while the player reads the menu
+        .add_plugins(sound::SoundPlugin)
         .add_plugins(net::client::NetClientPlugin)
         .add_plugins(loading::LoadingPlugin)
         // The player is spawned in Startup, which runs after the OnEnter(Menu)

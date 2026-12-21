@@ -69,6 +69,7 @@ fn start_loading(
     mut commands: Commands,
     selected: Res<SelectedMap>,
     asset_server: Res<AssetServer>,
+    sounds: Res<crate::sound::Sound>,
 ) {
     let map = &MAPS[selected.0];
 
@@ -77,6 +78,9 @@ fn start_loading(
     for path in map.extra_assets {
         handles.push(asset_server.load::<Gltf>(*path).untyped());
     }
+    //the sound clips too: a match should not open on a silent first shot. The library
+    //keeps its own handles, so dropping these here does not unload them
+    handles.extend(sounds.untyped_handles());
     commands.insert_resource(MapAssets(handles));
 
     // Loading screen: it needs its own camera, since the player's doesn't exist yet

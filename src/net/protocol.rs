@@ -15,6 +15,8 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::sound::SoundCue;
+
 /// Identity of a player. The server gives each connected client a `PlayerId` equal to
 /// its `PeerId`, so a client can recognise its own replicated player.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Reflect)]
@@ -86,6 +88,20 @@ pub struct SpawnAt {
     pub position: Vec3,
 }
 
+/// A sound someone else made, relayed by the server so everyone else can hear it from
+/// where the source stood. The player who made it is not sent their own: they already
+/// play the clip locally the frame they act (see sound.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundEvent {
+    /// Which clip, from the shared table in `crate::sound`.
+    pub cue: SoundCue,
+    /// Who made it, or None for something with no owner: an explosion, the map.
+    pub source: Option<PlayerId>,
+    /// Where the *server* last saw the source. The sound comes from here, never from
+    /// a position a client claimed for itself.
+    pub position: Vec3,
+}
+
 /// Channel for [`PlayerInput`]: only the newest state matters, so older packets are
 /// dropped in favour of the latest.
 pub struct PlayerStateChannel;
@@ -118,6 +134,10 @@ impl Plugin for ProtocolPlugin {
         app.register_message::<PlayerKilled>()
             .add_direction(NetworkDirection::ServerToClient);
         app.register_message::<SpawnAt>()
+            .add_direction(NetworkDirection::ServerToClient);
+        // The sounds other players made. Same channel as the shot outcomes: a cue is
+        // worth hearing in order, and one per shot is not worth an unreliable channel.
+        app.register_message::<SoundEvent>()
             .add_direction(NetworkDirection::ServerToClient);
 
         // The channel a message travels on needs a direction matching the message's: it
@@ -164,5 +184,25 @@ mod tests {
         let json = serde_json::to_string(&shot).unwrap();
         let decoded: ShotFired = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, shot);
+    }
+
+    #[test]
+    fn sound_event_serde_round_trip() {
+        let event = SoundEvent {
+            cue: SoundCue::SniperFire,
+            source: Some(PlayerId(PeerId::Entity(7))),
+            position: Vec3::new(1.0, 2.0, 3.0),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let decoded: SoundEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, event);
+        // and one with nobody behind it
+        let decoded: SoundEvent = serde_json::from_str(&serde_json::to_string(&SoundEvent {
+            source: None,
+            ..event
+        })
+        .unwrap())
+        .unwrap();
+        assert_eq!(decoded.source, None);
     }
 }

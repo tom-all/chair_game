@@ -16,9 +16,10 @@ use crate::health::Health;
 use crate::net::history::{Pose, PoseHistory};
 use crate::net::protocol::{
     HealthChanged, HitConfirmed, NetPose, PlayerId, PlayerInput, PlayerKilled,
-    PlayerStateChannel, SpawnAt,
+    PlayerStateChannel, SoundEvent, SpawnAt,
 };
 use crate::net::{NetClock, NetModeChoice, TICK_HZ};
+use crate::sound;
 
 /// How far in the past other players are drawn, in seconds. They are drawn between two
 /// poses already received, never guessed ahead, so this has to cover the gap between
@@ -91,6 +92,13 @@ impl Plugin for NetClientPlugin {
             tick_duration: core::time::Duration::from_secs_f64(1.0 / TICK_HZ),
         })
         .add_plugins(crate::net::protocol::ProtocolPlugin)
+        // The sounds the server relays are played through the sound table, so the
+        // plugin brings its own copy (init_resource is a no-op if SoundPlugin added
+        // it first). It needs AudioSource registered already: AudioPlugin does that
+        // in the game, the test apps by hand. Never init_asset it here: a second
+        // init_asset swaps out Assets<AudioSource> under clips already loading, and
+        // the game panics in bevy_asset the moment they land.
+        .init_resource::<sound::Sound>()
         .init_resource::<NetView>()
         .insert_resource(NetClock::wall())
         .add_systems(Startup, (spawn_status_text, spawn_hit_marker))
@@ -113,7 +121,7 @@ impl Plugin for NetClientPlugin {
                 .chain()
                 .before(crate::health::respawn_dead_players),
         )
-        .add_systems(Update, (update_hit_marker, apply_spawn_at));
+        .add_systems(Update, (update_hit_marker, apply_spawn_at, play_relayed_sounds));
     }
 }
 
@@ -304,6 +312,34 @@ fn apply_player_killed(
     }
 }
 
+/// A sound another player made, relayed by the server: play it from where they were.
+/// The server never sends a client the sounds that client itself made — it played
+/// them at its ear the frame it acted (see sound.rs) — so nothing here has to check
+/// whether it was you.
+fn play_relayed_sounds(
+    mut commands: Commands,
+    time: Res<Time>,
+    clock: Res<NetClock>,
+    mut sounds: ResMut<sound::Sound>,
+    mut links: Query<&mut MessageReceiver<SoundEvent>, With<Client>>,
+    players: Query<(Entity, &PlayerId)>,
+) {
+    let now = clock.now(&time);
+    for mut link in &mut links {
+        for event in link.receive() {
+            // The rate limit is per source, so a player's sounds are told apart by the
+            // entity this machine draws them on. One that has not arrived yet shares
+            // the tag for ownerless sounds.
+            let source = event
+                .source
+                .and_then(|id| players.iter().find(|(_, player_id)| **player_id == id))
+                .map(|(entity, _)| sound::SoundSource::entity(entity))
+                .unwrap_or(sound::SoundSource::WORLD);
+            sounds.play_at(&mut commands, now, event.cue, source, event.position);
+        }
+    }
+}
+
 /// The hit marker around the crosshair: four short ticks, shown for a moment when the
 /// server confirms a hit.
 #[derive(Component, Default)]
@@ -448,6 +484,8 @@ mod tests {
             .add_plugins(bevy::asset::AssetPlugin::default())
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            //the real game gets this from AudioPlugin
+            .init_asset::<AudioSource>()
             .add_plugins(NetClientPlugin)
             .insert_resource(NetModeChoice::Idle);
         app

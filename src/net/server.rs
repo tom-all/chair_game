@@ -17,9 +17,10 @@ use crate::hitbox::ray_hit_player;
 use crate::net::history::{Pose, PoseHistory, TELEPORT_DISTANCE};
 use crate::net::protocol::{
     HealthChanged, HitConfirmed, NetPose, PlayerEventChannel, PlayerId, PlayerInput,
-    PlayerKilled, ShotFired, SpawnAt,
+    PlayerKilled, ShotFired, SoundEvent, SpawnAt,
 };
 use crate::net::{NetClock, SERVER_LISTEN_ADDR, TICK_HZ};
+use crate::sound::SoundNet;
 use crate::weapon::{HEADSHOT_MULTIPLIER, MAX_TOI, WEAPONS};
 
 /// The furthest back a shot may rewind the other players, in seconds. Covers the
@@ -259,7 +260,9 @@ fn apply_shots(
     clock: Res<NetClock>,
     mut commands: Commands,
     mut links: Query<(Entity, &PlayerEntity, &mut MessageReceiver<ShotFired>)>,
-    mut shooters: Query<(&NetPose, &mut ShotPacing)>,
+    mut shooters: Query<(&NetPose, &PlayerId, &mut ShotPacing)>,
+    // every player's link, so a sound can reach everyone but the one who made it
+    mut listeners: Query<(&PlayerEntity, &mut MessageSender<SoundEvent>)>,
     targets: Query<(Entity, &PoseHistory, Option<&RespawnProtection>), With<PlayerId>>,
     mut healths: Query<(&mut Health, &PlayerLink)>,
     mut senders: Query<(
@@ -271,11 +274,29 @@ fn apply_shots(
     let now = clock.now(&time);
     for (link, player, mut receiver) in &mut links {
         for shot in receiver.receive() {
-            let Ok((shooter_pose, mut pacing)) = shooters.get_mut(player.0) else {
+            let Ok((shooter_pose, shooter_id, mut pacing)) = shooters.get_mut(player.0) else {
                 continue;
             };
             if !shot_is_plausible(&shot, shooter_pose, &mut pacing, now) {
                 continue;
+            }
+            // Everyone but the shooter hears the shot, from where the server saw them
+            // stand: shot.origin is the client's own word, and a liar could put a
+            // gunshot anywhere on the map. The shooter's own clip already played at
+            // their ear the frame they fired (see weapon.rs), so it is not sent back.
+            if let Some(cue) = WEAPONS.get(shot.weapon as usize).and_then(|def| def.fire_cue)
+                && cue.def().net == SoundNet::Relay
+            {
+                for (other, mut sender) in &mut listeners {
+                    if other.0 == player.0 {
+                        continue;
+                    }
+                    sender.send::<PlayerEventChannel>(SoundEvent {
+                        cue,
+                        source: Some(*shooter_id),
+                        position: shooter_pose.position,
+                    });
+                }
             }
             // Rewind to what the shooter saw, but no further back than MAX_REWIND.
             let rewind_to = shot.view_time.clamp(now - MAX_REWIND, now);
