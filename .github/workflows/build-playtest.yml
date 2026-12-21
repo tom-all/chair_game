@@ -1,0 +1,65 @@
+name: Build Playtest
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-playtest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package game and assets
+        shell: pwsh
+        run: |
+          $stageDir = "dist"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+          Copy-Item "target/release/chair_game.exe" "$stageDir/chair_game.exe"
+          Copy-Item "assets" "$stageDir/assets" -Recurse
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "chair_game-windows.zip" -Force
+
+      - name: Gather release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $shortSha = git rev-parse --short HEAD
+          $subject = git log -1 --pretty=%s
+          "short_sha=$shortSha" >> $env:GITHUB_OUTPUT
+          "subject=$subject" >> $env:GITHUB_OUTPUT
+
+      - name: Publish rolling playtest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: playtest
+          target_commitish: ${{ github.sha }}
+          name: Playtest Build (${{ steps.meta.outputs.short_sha }})
+          body: |
+            Automated Windows release build for commit `${{ github.sha }}`.
+
+            **Latest commit:** ${{ steps.meta.outputs.subject }}
+
+            Run `launch.bat` (or `launch.ps1`) to automatically download and play this build.
+          files: chair_game-windows.zip
+          make_latest: "true"
